@@ -1,25 +1,35 @@
 import os
 import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import urllib3
 from minio import Minio
 
-# Server 2's MinIO. The office LAN address comes first: from Server 1/2/3 it is ~40x faster
-# than the OpenVPN address (113 vs 2.7 MB/s measured from Server 3 on 2026-12-18), because
-# VPN traffic between two office servers leaves the office and comes back.
+# Server 2's MinIO. The office LAN address comes first: from Server 1/2/3 it is ~40x faster than the OpenVPN address (113 vs 2.7 MB/s measured from Server 3 on 2026-12-18), because VPN traffic between two office servers leaves the office and comes back.
 MINIO_ENDPOINT_CANDIDATES = ("192.168.100.109:9000", "10.8.0.66:9000")
 
 
-def pick_minio_endpoint() -> str:
-    """MINIO_ENDPOINT if set, else the first candidate whose MinIO health check answers."""
+def _strip_scheme(endpoint: str) -> str:
+    """Minio() takes host:port only; accept MINIO_ENDPOINT written as a URL too."""
+    for prefix in ("http://", "https://"):
+        if endpoint.startswith(prefix):
+            endpoint = endpoint[len(prefix):]
+    return endpoint.rstrip("/")
+
+
+def pick_minio_endpoint(access_key: str, secret_key: str, bucket: str, region: str) -> str:
+    """MINIO_ENDPOINT if set, else the first candidate where our credentials can see our bucket.
+
+    A bare health check is not enough: on another network 192.168.100.109 can be a different server that answers but does not hold this bucket.
+    """
     if os.getenv("MINIO_ENDPOINT"):
-        return os.environ["MINIO_ENDPOINT"]
+        return _strip_scheme(os.environ["MINIO_ENDPOINT"])
+    probe_http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=1.5, read=5.0), retries=False)
     for endpoint in MINIO_ENDPOINT_CANDIDATES:
         try:
-            with urllib.request.urlopen(f"http://{endpoint}/minio/health/live", timeout=1.5) as r:
-                if r.status == 200:
-                    return endpoint
+            client = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=False, region=region, http_client=probe_http)
+            if client.bucket_exists(bucket):
+                return endpoint
         except Exception:
             continue
     return MINIO_ENDPOINT_CANDIDATES[-1]
@@ -32,12 +42,12 @@ class MinioDatasetDownloader:
         __SECRET_KEY = os.getenv("SECRET_KEY")
         __BUCKET_NAME_DATA = os.getenv("BUCKET_NAME_DATA")
 
-        self.__endpoint = pick_minio_endpoint()
-        print(f"\tMinIO endpoint: {self.__endpoint}")
         self.__access_key = "bs_server_1"
         self.__secret_key = "zNAYleEDeCnlzaXJsd7MvXnQhPmZehIA"
         self.bucket_name = "app-data-workflow"
         self.region = "binsho-server-2"
+        self.__endpoint = pick_minio_endpoint(self.__access_key, self.__secret_key, self.bucket_name, self.region)
+        print(f"\tMinIO endpoint: {self.__endpoint}")
 
         # Create a Minio client with the given credentials
         self.minio_client = Minio(
@@ -96,11 +106,13 @@ class MinioDatasetDownloader:
         return ls_class
 
     def _fetch(self, object_name: str, destination_path: str) -> str:
-        """Download one object unless the same-size file is already there (a re-run)."""
+        """Download one object unless the same file is already there from an earlier run (same size, saved after the object last changed)."""
         try:
             if os.path.exists(destination_path):
-                size = self.minio_client.stat_object(self.bucket_name, object_name).size
-                if os.path.getsize(destination_path) == size:
+                stat = self.minio_client.stat_object(self.bucket_name, object_name)
+                same_size = os.path.getsize(destination_path) == stat.size
+                newer = stat.last_modified is None or os.path.getmtime(destination_path) >= stat.last_modified.timestamp()
+                if same_size and newer:
                     return "cached"
             self.minio_client.fget_object(self.bucket_name, object_name, destination_path)
             return "downloaded"

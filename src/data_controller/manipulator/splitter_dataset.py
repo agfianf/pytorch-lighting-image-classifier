@@ -50,8 +50,7 @@ def __mapping_data_dict(path_dir_section:str, class_names_train:list):
     data = defaultdict(list)
     print('🔨 Mapping data...')
     print(class_names_train)
-    # cv2.imread decodes the full frame (~170 ms for a 7221x2322 lorry JPEG) and releases
-    # the GIL, so threads cut the check ~7x (2511 imgs: ~7 min -> ~1 min on Server 3)
+    # cv2.imread decodes the full frame (~170 ms for a 7221x2322 lorry JPEG) and releases the GIL, so threads cut the check ~7x (2511 imgs: ~7 min -> ~1 min on Server 3)
     n_threads = min(16, os.cpu_count() or 1)
     with ThreadPoolExecutor(max_workers=n_threads) as executor:
         for single_class in class_names_train:
