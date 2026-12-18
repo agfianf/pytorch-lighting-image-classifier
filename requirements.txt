@@ -1,47 +1,54 @@
+# Runtime dependencies of src/ (training, export, ClearML). Every line must resolve from PyPI on its own: the Server 2 ClearML agent builds a fresh uv venv from this list, unlike the Server 3 agent, which reuses the image's conda packages.
 # core training
-# torch==2.0.1
+torch==2.0.1
 torchmetrics==1.0.1
 torchvision==0.15.2
 timm==0.9.5
+# timm loads pretrained weights from the Hugging Face hub; versions as in Exp8
+huggingface-hub==0.18.0
+safetensors==0.4.0
 lightning==2.0.6
+# lightning 2.0.6 imports lightning.app on import; newer lightning-cloud dropped classes it needs (ImportError AppinstancesIdBody). Pinned to the versions Exp8 ran with.
+lightning-cloud==0.5.46
+lightning-utilities==0.9.0
+# lightning-utilities 0.9.0 imports pkg_resources, which recent setuptools no longer ships
+setuptools<70
+fastapi==0.104.1
+starlette==0.27.0
+uvicorn==0.23.2
+# torch 2.0.1 is built against NumPy 1.x
+numpy<2
 
 # image-processing
 albumentations==1.3.1
 opencv-python-headless==4.8.0.76
 Pillow==10.0.0
 
-
-# tuning
-optuna==3.2.0
-ray[tune]
-finetuning_scheduler
-
 # logging
 clearml==1.12.2
 rich==13.3.2
+# Trainer(logger=True) uses TensorBoardLogger when tensorboardX is installed, as in Exp8, else CSVLogger
+tensorboardX==2.6.2.2
+protobuf==4.24.4
 
 # graph
 scikit_learn==1.2.2
+scipy
 matplotlib==3.7.1
 seaborn==0.12.2
 tqdm==4.65.0
 pandas==2.0.3
 plotly==5.15.0
 
-# data
-
 # optimize
 onnx
 GPUtil
 onnxruntime
+psutil
 
 # utils
 pydantic<2.0
 PyYAML==6.0
 boto3
 minio==7.1.15
-ipython
 python-dotenv==1.0.0
-
-
-
