@@ -55,8 +55,8 @@ def __mapping_data_dict(path_dir_section:str, class_names_train:list):
     with ThreadPoolExecutor(max_workers=n_threads) as executor:
         for single_class in class_names_train:
             single_class_dir = os.path.join(path_dir_section, single_class)
-            ls_img_path = [os.path.join(single_class_dir, f) for f in os.listdir(single_class_dir)]
-            # map keeps the listdir order, so the later shuffle/split is unchanged
+            # sorted: os.listdir order depends on the filesystem, so without it the seeded shuffle gives a different split on another host or after a fresh download
+            ls_img_path = [os.path.join(single_class_dir, f) for f in sorted(os.listdir(single_class_dir))]
             for img_path, is_ok in zip(ls_img_path, executor.map(check_image_health, ls_img_path)):
                 if is_ok:
                     data[single_class].append((img_path, class_names_train.index(single_class)))
