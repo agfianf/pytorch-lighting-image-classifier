@@ -2,7 +2,37 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import urllib3
 from minio import Minio
+
+# Server 2's MinIO. The office LAN address comes first: from Server 1/2/3 it is ~40x faster than the OpenVPN address (113 vs 2.7 MB/s measured from Server 3 on 2026-12-18), because VPN traffic between two office servers leaves the office and comes back.
+MINIO_ENDPOINT_CANDIDATES = ("192.168.100.109:9000", "10.8.0.66:9000")
+
+
+def _strip_scheme(endpoint: str) -> str:
+    """Minio() takes host:port only; accept MINIO_ENDPOINT written as a URL too."""
+    for prefix in ("http://", "https://"):
+        if endpoint.startswith(prefix):
+            endpoint = endpoint[len(prefix):]
+    return endpoint.rstrip("/")
+
+
+def pick_minio_endpoint(access_key: str, secret_key: str, bucket: str, region: str) -> str:
+    """MINIO_ENDPOINT if set, else the first candidate where our credentials can see our bucket.
+
+    A bare health check is not enough: on another network 192.168.100.109 can be a different server that answers but does not hold this bucket.
+    """
+    if os.getenv("MINIO_ENDPOINT"):
+        return _strip_scheme(os.environ["MINIO_ENDPOINT"])
+    probe_http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=1.5, read=5.0), retries=False)
+    for endpoint in MINIO_ENDPOINT_CANDIDATES:
+        try:
+            client = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=False, region=region, http_client=probe_http)
+            if client.bucket_exists(bucket):
+                return endpoint
+        except Exception:
+            continue
+    return MINIO_ENDPOINT_CANDIDATES[-1]
 
 
 class MinioDatasetDownloader:
@@ -12,11 +42,12 @@ class MinioDatasetDownloader:
         __SECRET_KEY = os.getenv("SECRET_KEY")
         __BUCKET_NAME_DATA = os.getenv("BUCKET_NAME_DATA")
 
-        self.__endpoint = "10.8.0.66:9000"
         self.__access_key = "bs_server_1"
         self.__secret_key = "zNAYleEDeCnlzaXJsd7MvXnQhPmZehIA"
         self.bucket_name = "app-data-workflow"
         self.region = "binsho-server-2"
+        self.__endpoint = pick_minio_endpoint(self.__access_key, self.__secret_key, self.bucket_name, self.region)
+        print(f"\tMinIO endpoint: {self.__endpoint}")
 
         # Create a Minio client with the given credentials
         self.minio_client = Minio(
@@ -40,6 +71,7 @@ class MinioDatasetDownloader:
         os.makedirs(output_dir, exist_ok=True)
 
         ls_class = set()
+        counts = {}
         # Iterate over the classes in the dataset
         print('\t⚡ Downloading dataset')
         time_start = time.time()
@@ -53,6 +85,7 @@ class MinioDatasetDownloader:
 
             # Use a thread pool to download each file in parallel
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = []
                 for url in urls:
                     # Extract the filename from the URL
                     filename = url.split("/")[-1]
@@ -62,15 +95,34 @@ class MinioDatasetDownloader:
 
                     # Download the object to the class directory
                     destination_path = os.path.join(class_dir, filename)
-                    executor.submit(
-                        self.minio_client.fget_object,
-                        self.bucket_name,
-                        object_name,
-                        destination_path,
-                    )
+                    futures.append(executor.submit(self._fetch, object_name, destination_path))
+                for future in futures:
+                    status = future.result()
+                    counts[status] = counts.get(status, 0) + 1
         duration = round(time.time() - time_start, 2)
-        print(f'\t✅ Completed download dataset in {duration} secs!')
+        print(f'\t✅ Completed download dataset in {duration} secs! {counts}')
+        if counts.get("failed"):
+            msg = f"{counts['failed']} file(s) failed to download and would be missing from the dataset"
+            if os.getenv("ALLOW_PARTIAL_DOWNLOAD", "0") != "1":
+                # Training on a silently smaller dataset makes the run incomparable with earlier ones, so stop; ALLOW_PARTIAL_DOWNLOAD=1 keeps the old behaviour.
+                raise RuntimeError(f"{msg} (set ALLOW_PARTIAL_DOWNLOAD=1 to train anyway)")
+            print(f"\t⚠️ {msg}; continuing because ALLOW_PARTIAL_DOWNLOAD=1")
         return ls_class
+
+    def _fetch(self, object_name: str, destination_path: str) -> str:
+        """Download one object unless the same file is already there from an earlier run (same size, saved after the object last changed)."""
+        try:
+            if os.path.exists(destination_path):
+                stat = self.minio_client.stat_object(self.bucket_name, object_name)
+                same_size = os.path.getsize(destination_path) == stat.size
+                newer = stat.last_modified is None or os.path.getmtime(destination_path) >= stat.last_modified.timestamp()
+                if same_size and newer:
+                    return "cached"
+            self.minio_client.fget_object(self.bucket_name, object_name, destination_path)
+            return "downloaded"
+        except Exception as e:
+            print(f"\t[ERROR] download {object_name}: {type(e).__name__}: {e}")
+            return "failed"
 
 
 if __name__ == "__main__":
