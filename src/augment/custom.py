@@ -17,15 +17,18 @@ class CustomAugmentation:
         self.input_size = input_size
         self.viz_mode = viz_mode
         
+    def _required_head(self):
+        # Resize first: every augmentation below then runs on input_size x input_size
+        # pixels, not on the full frame (7221x2322 for the lorry set, ~330x more pixels).
+        return [al.Resize(height=self.input_size, width=self.input_size, always_apply=True)]
+
     def _required_tail(self):
-        ls_req = [
-            al.Resize(height=self.input_size, width=self.input_size, always_apply=True),
+        if self.viz_mode:
+            return []
+        return [
             al.Normalize(mean=self.mean, std=self.std, always_apply=True, max_pixel_value=255.0),
             ToTensorV2(always_apply=True),
         ]
-        if self.viz_mode:
-            return [ls_req[0]]
-        return ls_req
 
     def get_list_train(self):
         common = [
@@ -86,6 +89,7 @@ class CustomAugmentation:
         tail = self._required_tail()
 
         ls_compose = []
+        ls_compose.extend(self._required_head())
         ls_compose.extend(common)
         ls_compose.extend(coarse)
         ls_compose.extend(brightness)
@@ -95,5 +99,5 @@ class CustomAugmentation:
         return ls_compose
 
     def get_list_test(self):
-        return self._required_tail()
+        return self._required_head() + self._required_tail()
 

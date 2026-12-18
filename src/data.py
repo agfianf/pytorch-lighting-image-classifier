@@ -19,14 +19,49 @@ from src.data_controller.downloader.manager import DownloaderManager
 from src.data_controller.manipulator.splitter_dataset import splitter_dataset
 from src.schema.config import DataConfig, ModelConfig, TrainConfig, CustomConfig
 import math
-# from 
+import os
+
+import cv2
+
+# One OpenCV thread per process: many DataLoader workers already run in parallel.
+# Set it here, before any OpenCV call. Calling it inside a forked worker after the
+# parent has used OpenCV crashes the worker (segfault, seen on Server 3 2026-12-18).
+cv2.setNumThreads(1)
+
+
+def _dataloader_workers() -> int:
+    """Train workers: env DATALOADER_WORKERS, else up to 12, leaving 2 CPUs free."""
+    env = os.environ.get("DATALOADER_WORKERS")
+    if env:
+        return max(0, int(env))
+    try:
+        n_cpu = len(os.sched_getaffinity(0))
+    except AttributeError:
+        n_cpu = os.cpu_count() or 1
+    return max(1, min(12, n_cpu - 2))
+
+
+def _worker_init(worker_id: int) -> None:
+    """Undo the CPU pinning that forked workers inherit after `import torch`.
+
+    On Server 3 (torch 2.0 + libiomp5/libgomp) every forked child is pinned to CPU 0-1,
+    which is one physical core, so all workers shared one core. Give each worker every
+    CPU back.
+    """
+    if hasattr(os, "sched_setaffinity"):
+        try:
+            os.sched_setaffinity(0, range(os.cpu_count() or 1))
+        except OSError:
+            pass
 
 
 class ImageDatasetBinsho(Dataset):
-    def __init__(self, data, transform, classes, aug_type):
+    def __init__(self, data, transform, classes, aug_type, decode_size=None):
         self.data = data
         self.classes = classes
         self.aug_type = aug_type
+        # JPEG only: decode at 1/2, 1/4 or 1/8 scale, never smaller than decode_size
+        self.decode_size = decode_size
         if self.aug_type in ['custom']:
             self.transform = al.Compose(transform)
         if self.aug_type in ['ra', 'ta_wide', 'augmix', 'imagenet', 'cifar10', 'svhn']:
@@ -36,7 +71,11 @@ class ImageDatasetBinsho(Dataset):
         return len(self.data)
     
     def __read_data(self, fp_img):
-        pil_img = Image.open(fp_img).convert("RGB") # RGB format!
+        pil_img = Image.open(fp_img)
+        if self.decode_size and self.aug_type in ['custom']:
+            # The custom pipeline resizes to input_size first, so full-size decode is waste
+            pil_img.draft("RGB", (self.decode_size, self.decode_size))
+        pil_img = pil_img.convert("RGB") # RGB format!
         if self.aug_type in ['custom']:
             x_image = np.array(pil_img)   # to cv2 format
             return self.transform(image=x_image)["image"]
@@ -63,6 +102,9 @@ class ImageDataModule(pl.LightningDataModule):
         self.data_dir = d_dataset.dir_dataset_train
         
         self.batch_size = d_train.batch
+        self.num_workers = _dataloader_workers()
+        self.num_workers_eval = max(1, self.num_workers // 2) if self.num_workers else 0
+        print(f"dataloader workers: train={self.num_workers} eval={self.num_workers_eval}")
         self.path_yaml_dataset = d_dataset.yaml_path
         self.test_local_path = "/workspace/current_dataset_test"
         self.ls_test_map_dedicated = None
@@ -154,13 +196,15 @@ class ImageDataModule(pl.LightningDataModule):
                 self.ls_train_dataset,
                 transform=self.augment.get_list_train(),
                 classes=self.d_dataset.classes,
-                aug_type=self.d_dataset.augment_type
+                aug_type=self.d_dataset.augment_type,
+                decode_size=self.d_model.input_size,
             )
             self.data_val = ImageDatasetBinsho(
                 self.ls_val_dataset,
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
-                aug_type=self.d_dataset.augment_type
+                aug_type=self.d_dataset.augment_type,
+                decode_size=self.d_model.input_size,
             )
         # Assign test dataset for use in dataloader(s)
         if stage == "test":
@@ -168,7 +212,8 @@ class ImageDataModule(pl.LightningDataModule):
                 self.ls_test_dataset,
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
-                aug_type=self.d_dataset.augment_type
+                aug_type=self.d_dataset.augment_type,
+                decode_size=self.d_model.input_size,
             )
 
     def train_dataloader(self):
@@ -177,8 +222,10 @@ class ImageDataModule(pl.LightningDataModule):
             self.data_train,
             batch_size=self.batch_size,
             shuffle=True,
-            num_workers=6,
-            pin_memory=True
+            num_workers=self.num_workers,
+            pin_memory=True,
+            persistent_workers=self.num_workers > 0,
+            worker_init_fn=_worker_init,
         )
 
     def val_dataloader(self):
@@ -189,8 +236,10 @@ class ImageDataModule(pl.LightningDataModule):
         return DataLoader(
             self.data_val, 
             batch_size=batch_size_val, 
-            num_workers=4,
-            pin_memory=True
+            num_workers=self.num_workers_eval,
+            pin_memory=True,
+            persistent_workers=self.num_workers_eval > 0,
+            worker_init_fn=_worker_init,
         )
 
     def test_dataloader(self):
@@ -198,8 +247,9 @@ class ImageDataModule(pl.LightningDataModule):
         return DataLoader(
             self.data_test, 
             batch_size=int(self.batch_size), 
-            num_workers=4,
-            pin_memory=True
+            num_workers=self.num_workers_eval,
+            pin_memory=True,
+            worker_init_fn=_worker_init,
         )
 
 
@@ -283,7 +333,8 @@ class ImageDataModule(pl.LightningDataModule):
                 ls_viz_data,
                 transform=augment_viz.get_list_train(),
                 classes=self.classes_name,
-                aug_type=self.d_dataset.augment_type
+                aug_type=self.d_dataset.augment_type,
+                decode_size=self.d_model.input_size,
             )
 
         if "val" in section or "test" in section:
@@ -291,7 +342,8 @@ class ImageDataModule(pl.LightningDataModule):
                 ls_viz_data,
                 transform=augment_viz.get_list_test(),
                 classes=self.classes_name,
-                aug_type=self.d_dataset.augment_type
+                aug_type=self.d_dataset.augment_type,
+                decode_size=self.d_model.input_size,
             )
 
         for i in range(len(ls_viz_data)):
