@@ -25,17 +25,27 @@ from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 
-# One OpenCV thread per process: many DataLoader workers already run in parallel.
-# Set it here, before any OpenCV call. Calling it inside a forked worker after the
-# parent has used OpenCV crashes the worker (segfault, seen on Server 3 2026-12-18).
+# One OpenCV thread per process: many DataLoader workers already run in parallel. Set it here, before any OpenCV call: calling it inside a forked worker after the parent has used OpenCV crashes the worker (segfault, seen on Server 3 2026-12-18).
 cv2.setNumThreads(1)
+
+
+def _env_number(name: str, default: float, cast=float):
+    """Read a numeric env override; a malformed value falls back to the default with a warning instead of crashing."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return cast(raw.strip())
+    except ValueError:
+        print(f"⚠️ ignoring {name}={raw!r}: not a number, using the default")
+        return default
 
 
 def _dataloader_workers() -> int:
     """Train workers: env DATALOADER_WORKERS, else up to 12, leaving 2 CPUs free."""
-    env = os.environ.get("DATALOADER_WORKERS")
-    if env:
-        return max(0, int(env))
+    env = _env_number("DATALOADER_WORKERS", None, int)
+    if env is not None:
+        return max(0, env)
     try:
         n_cpu = len(os.sched_getaffinity(0))
     except AttributeError:
@@ -46,19 +56,17 @@ def _dataloader_workers() -> int:
 def _worker_init(worker_id: int) -> None:
     """Undo the CPU pinning that forked workers inherit after `import torch`.
 
-    On Server 3 (torch 2.0 + libiomp5/libgomp) every forked child is pinned to CPU 0-1,
-    which is one physical core, so all workers shared one core. Give each worker every
-    CPU back.
+    On Server 3 (torch 2.0 + libiomp5/libgomp) every forked child is pinned to CPU 0-1, which is one physical core, so all workers shared one core. Give each worker the CPUs of the main process, not every CPU, so a job confined with taskset or a cpuset stays inside it.
     """
     if hasattr(os, "sched_setaffinity"):
         try:
-            os.sched_setaffinity(0, range(os.cpu_count() or 1))
+            os.sched_setaffinity(0, os.sched_getaffinity(os.getppid()))
         except OSError:
             pass
 
 
 def _decode_cache_max_bytes() -> int:
-    return int(float(os.environ.get("DECODE_CACHE_MAX_GB", "8")) * 1024**3)
+    return int(_env_number("DECODE_CACHE_MAX_GB", 8.0) * 1024**3)
 
 
 class ImageDatasetBinsho(Dataset):
@@ -196,12 +204,7 @@ class ImageDataModule(pl.LightningDataModule):
     def __fill_decode_cache(self, ls_data):
         """Decode each image once and keep it at input_size, in RAM.
 
-        The custom pipeline starts with a deterministic Resize(input_size), so its result
-        can be computed once per image instead of once per image per epoch. It is computed
-        the way production does it (full decode, then albumentations Resize, bilinear), so
-        cached pixels equal what the old per-epoch path produced. Workers are forked after
-        this, so they share the arrays copy-on-write. Off with DECODE_CACHE=0; skipped when
-        the cache would pass DECODE_CACHE_MAX_GB (default 8).
+        The custom pipeline starts with a deterministic Resize(input_size), so its result can be computed once per image instead of once per image per epoch. It is computed the way production does it (full decode, then albumentations Resize, bilinear), so cached pixels equal what the old per-epoch path produced. Workers are forked after this, so they share the arrays copy-on-write. Off with DECODE_CACHE=0; skipped when the cache would pass DECODE_CACHE_MAX_GB (default 8).
         """
         if self.d_dataset.augment_type != 'custom' or os.environ.get("DECODE_CACHE", "1") == "0":
             return
@@ -219,8 +222,7 @@ class ImageDataModule(pl.LightningDataModule):
             return fp, head(image=np.array(Image.open(fp).convert("RGB")))["image"]
 
         t0 = time.perf_counter()
-        # PIL decode and cv2 resize release the GIL, so threads scale (and avoid the
-        # forked-child CPU pinning that _worker_init works around)
+        # PIL decode and cv2 resize release the GIL, so threads scale (and avoid the forked-child CPU pinning that _worker_init works around)
         with ThreadPoolExecutor(max_workers=max(1, _dataloader_workers())) as ex:
             for fp, img in ex.map(decode, todo):
                 self._decoded[fp] = img

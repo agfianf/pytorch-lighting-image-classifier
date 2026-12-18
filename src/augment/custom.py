@@ -18,8 +18,7 @@ class CustomAugmentation:
         self.viz_mode = viz_mode
         
     def _required_head(self):
-        # Resize first: every augmentation below then runs on input_size x input_size
-        # pixels, not on the full frame (7221x2322 for the lorry set, ~330x more pixels).
+        # Resize first: every augmentation below then runs on input_size x input_size pixels, not on the full frame (7221x2322 for the lorry set, ~330x more pixels).
         return [al.Resize(height=self.input_size, width=self.input_size, always_apply=True)]
 
     def _required_tail(self):
