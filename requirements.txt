@@ -5,6 +5,14 @@ torchmetrics==1.0.1
 torchvision==0.15.2
 timm==0.9.5
 lightning==2.0.6
+# lightning 2.0.6 imports lightning.app on import; newer lightning-cloud dropped classes it needs (ImportError AppinstancesIdBody). Pinned to the versions Exp8 ran with.
+lightning-cloud==0.5.46
+lightning-utilities==0.9.0
+# lightning-utilities 0.9.0 imports pkg_resources, which recent setuptools no longer ships
+setuptools<70
+fastapi==0.104.1
+starlette==0.27.0
+uvicorn==0.23.2
 # torch 2.0.1 is built against NumPy 1.x
 numpy<2
 
