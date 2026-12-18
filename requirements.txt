@@ -4,6 +4,9 @@ torch==2.0.1
 torchmetrics==1.0.1
 torchvision==0.15.2
 timm==0.9.5
+# timm loads pretrained weights from the Hugging Face hub; versions as in Exp8
+huggingface-hub==0.18.0
+safetensors==0.4.0
 lightning==2.0.6
 # lightning 2.0.6 imports lightning.app on import; newer lightning-cloud dropped classes it needs (ImportError AppinstancesIdBody). Pinned to the versions Exp8 ran with.
 lightning-cloud==0.5.46
@@ -24,6 +27,9 @@ Pillow==10.0.0
 # logging
 clearml==1.12.2
 rich==13.3.2
+# Trainer(logger=True) uses TensorBoardLogger when tensorboardX is installed, as in Exp8, else CSVLogger
+tensorboardX==2.6.2.2
+protobuf==4.24.4
 
 # graph
 scikit_learn==1.2.2
