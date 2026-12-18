@@ -20,6 +20,8 @@ from src.data_controller.manipulator.splitter_dataset import splitter_dataset
 from src.schema.config import DataConfig, ModelConfig, TrainConfig, CustomConfig
 import math
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 
@@ -55,13 +57,17 @@ def _worker_init(worker_id: int) -> None:
             pass
 
 
+def _decode_cache_max_bytes() -> int:
+    return int(float(os.environ.get("DECODE_CACHE_MAX_GB", "8")) * 1024**3)
+
+
 class ImageDatasetBinsho(Dataset):
-    def __init__(self, data, transform, classes, aug_type, decode_size=None):
+    def __init__(self, data, transform, classes, aug_type, cache=None):
         self.data = data
         self.classes = classes
         self.aug_type = aug_type
-        # JPEG only: decode at 1/2, 1/4 or 1/8 scale, never smaller than decode_size
-        self.decode_size = decode_size
+        # path -> uint8 RGB image already resized to input_size (custom pipeline only)
+        self.cache = cache
         if self.aug_type in ['custom']:
             self.transform = al.Compose(transform)
         if self.aug_type in ['ra', 'ta_wide', 'augmix', 'imagenet', 'cifar10', 'svhn']:
@@ -71,14 +77,13 @@ class ImageDatasetBinsho(Dataset):
         return len(self.data)
     
     def __read_data(self, fp_img):
-        pil_img = Image.open(fp_img)
-        if self.decode_size and self.aug_type in ['custom']:
-            # The custom pipeline resizes to input_size first, so full-size decode is waste
-            pil_img.draft("RGB", (self.decode_size, self.decode_size))
-        pil_img = pil_img.convert("RGB") # RGB format!
         if self.aug_type in ['custom']:
-            x_image = np.array(pil_img)   # to cv2 format
+            x_image = self.cache.get(fp_img) if self.cache else None
+            if x_image is None:
+                x_image = np.array(Image.open(fp_img).convert("RGB"))   # to cv2 format
+            # the pipeline starts with Resize(input_size), a no-op on a cached image
             return self.transform(image=x_image)["image"]
+        pil_img = Image.open(fp_img).convert("RGB") # RGB format!
         if self.aug_type in ['ra', 'ta_wide', 'augmix', 'imagenet', 'cifar10', 'svhn']:
             # print("self.aug_type", self.aug_type, fp_img, pil_img.size)
             return self.transform(pil_img)
@@ -102,6 +107,7 @@ class ImageDataModule(pl.LightningDataModule):
         self.data_dir = d_dataset.dir_dataset_train
         
         self.batch_size = d_train.batch
+        self._decoded = {}   # shared decode cache, see __fill_decode_cache
         self.num_workers = _dataloader_workers()
         self.num_workers_eval = max(1, self.num_workers // 2) if self.num_workers else 0
         print(f"dataloader workers: train={self.num_workers} eval={self.num_workers_eval}")
@@ -187,8 +193,46 @@ class ImageDataModule(pl.LightningDataModule):
         else:
             print("we has_downloaded your data")
 
+    def __fill_decode_cache(self, ls_data):
+        """Decode each image once and keep it at input_size, in RAM.
+
+        The custom pipeline starts with a deterministic Resize(input_size), so its result
+        can be computed once per image instead of once per image per epoch. It is computed
+        the way production does it (full decode, then albumentations Resize, bilinear), so
+        cached pixels equal what the old per-epoch path produced. Workers are forked after
+        this, so they share the arrays copy-on-write. Off with DECODE_CACHE=0; skipped when
+        the cache would pass DECODE_CACHE_MAX_GB (default 8).
+        """
+        if self.d_dataset.augment_type != 'custom' or os.environ.get("DECODE_CACHE", "1") == "0":
+            return
+        todo = sorted({fp for fp, _ in ls_data} - self._decoded.keys())
+        if not todo:
+            return
+        size = self.d_model.input_size
+        need = (len(todo) + len(self._decoded)) * size * size * 3
+        if need > _decode_cache_max_bytes():
+            print(f"decode cache skipped: {need / 1024**3:.1f} GB > DECODE_CACHE_MAX_GB")
+            return
+        head = al.Compose(self.augment._required_head())
+
+        def decode(fp):
+            return fp, head(image=np.array(Image.open(fp).convert("RGB")))["image"]
+
+        t0 = time.perf_counter()
+        # PIL decode and cv2 resize release the GIL, so threads scale (and avoid the
+        # forked-child CPU pinning that _worker_init works around)
+        with ThreadPoolExecutor(max_workers=max(1, _dataloader_workers())) as ex:
+            for fp, img in ex.map(decode, todo):
+                self._decoded[fp] = img
+        print(f"decode cache: +{len(todo)} images in {time.perf_counter() - t0:.1f} s, "
+              f"{len(self._decoded)} total, {need / 1024**2:.0f} MB")
+
     def setup(self, stage: str):
         self.__select_augment()
+        if stage == "fit":
+            self.__fill_decode_cache(self.ls_train_dataset + self.ls_val_dataset)
+        if stage == "test":
+            self.__fill_decode_cache(self.ls_test_dataset)
         # get list of data
         # Assign train/val datasets for use in dataloaders
         if stage == "fit":
@@ -197,14 +241,14 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=self.augment.get_list_train(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                decode_size=self.d_model.input_size,
+                cache=self._decoded,
             )
             self.data_val = ImageDatasetBinsho(
                 self.ls_val_dataset,
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                decode_size=self.d_model.input_size,
+                cache=self._decoded,
             )
         # Assign test dataset for use in dataloader(s)
         if stage == "test":
@@ -213,7 +257,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                decode_size=self.d_model.input_size,
+                cache=self._decoded,
             )
 
     def train_dataloader(self):
@@ -334,7 +378,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=augment_viz.get_list_train(),
                 classes=self.classes_name,
                 aug_type=self.d_dataset.augment_type,
-                decode_size=self.d_model.input_size,
+                cache=self._decoded,
             )
 
         if "val" in section or "test" in section:
@@ -343,7 +387,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=augment_viz.get_list_test(),
                 classes=self.classes_name,
                 aug_type=self.d_dataset.augment_type,
-                decode_size=self.d_model.input_size,
+                cache=self._decoded,
             )
 
         for i in range(len(ls_viz_data)):
