@@ -5,8 +5,8 @@ RUN apt update && apt install --no-install-recommends -y zip htop screen libgl1-
 RUN apt update && apt install -y libsm6 libxext6
 RUN apt-get install -y libxrender-dev
 # RUN pip install --no-cache-dir torch==2.0.1 torchmetrics==1.0.1 torchvision==0.15.2 pytorch-cuda=11.7 -c pytorch -c nvidia
-COPY requirements.txt /depedencies/requirements.txt
+COPY requirements.txt requirements-dev.txt /depedencies/
 RUN python -m pip install --upgrade pip
-RUN pip install --no-cache -Ur /depedencies/requirements.txt 
+RUN pip install --no-cache -Ur /depedencies/requirements-dev.txt 
 ENV PYTHONPATH=/workspace
 WORKDIR /workspace
