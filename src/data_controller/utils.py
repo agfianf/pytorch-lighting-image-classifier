@@ -102,7 +102,11 @@ class MinioDatasetDownloader:
         duration = round(time.time() - time_start, 2)
         print(f'\t✅ Completed download dataset in {duration} secs! {counts}')
         if counts.get("failed"):
-            print(f"\t⚠️ {counts['failed']} file(s) failed to download and are missing from the dataset")
+            msg = f"{counts['failed']} file(s) failed to download and would be missing from the dataset"
+            if os.getenv("ALLOW_PARTIAL_DOWNLOAD", "0") != "1":
+                # Training on a silently smaller dataset makes the run incomparable with earlier ones, so stop; ALLOW_PARTIAL_DOWNLOAD=1 keeps the old behaviour.
+                raise RuntimeError(f"{msg} (set ALLOW_PARTIAL_DOWNLOAD=1 to train anyway)")
+            print(f"\t⚠️ {msg}; continuing because ALLOW_PARTIAL_DOWNLOAD=1")
         return ls_class
 
     def _fetch(self, object_name: str, destination_path: str) -> str:

@@ -1,4 +1,5 @@
 import random
+import sys
 import traceback
 
 import albumentations as al
@@ -141,7 +142,8 @@ class ImageDataModule(pl.LightningDataModule):
                 print(traceback.format_exc())
                 print("🚨 Error:", e)
                 print("⛔ Exit Programs")
-                exit()
+                # non-zero, so ClearML marks the task failed instead of completed
+                sys.exit(1)
         else:
             print("we has_downloaded your data")
 
