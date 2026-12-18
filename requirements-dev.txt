@@ -1,0 +1,6 @@
+# Only for test/test_ray_tune.py and notebooks; not needed to train. Kept out of requirements.txt so a fresh training env does not have to resolve ray and optuna.
+-r requirements.txt
+optuna==3.2.0
+ray[tune]
+finetuning_scheduler
+ipython
