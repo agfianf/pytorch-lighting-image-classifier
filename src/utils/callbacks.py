@@ -12,6 +12,7 @@ import torchmetrics.functional as fm
 from torchmetrics import classification as clsm
 import pandas as pd
 import plotly.express as px
+from src.utils.epoch_timer import EpochTimer
 from src.utils.utils import denormalize_image, denormalize_imagev2
 from PIL import Image
 from uuid import uuid4
@@ -20,8 +21,9 @@ from sklearn.metrics import precision_recall_fscore_support
 
 
 class CallbackClearML(Callback):
-    def __init__(self) -> None:
+    def __init__(self, timer: EpochTimer) -> None:
         super().__init__()
+        self.timer = timer
         self.task:Task = Task.current_task()
         self.logger = self.task.get_logger()
     
@@ -35,7 +37,9 @@ class CallbackClearML(Callback):
 
     def on_train_batch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier, outputs, batch, batch_idx):
         section = "train"
-        self.__generate_report_step_end(outputs=outputs, section=section, pl_module=pl_module)
+        with self.timer.section("reporting"):
+            self.__generate_report_step_end(outputs=outputs, section=section, pl_module=pl_module)
+        self.timer.after_batch()
 
     def on_train_epoch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier):
         # losses, preds, labels, imgs
@@ -47,8 +51,10 @@ class CallbackClearML(Callback):
             "preds": preds, 
             "labels": labels,
         }
-        self.__generate_report_epoch_end(section="train", **args)
+        with self.timer.section("reporting"):
+            self.__generate_report_epoch_end(section="train", **args)
         pl_module.output_train_step.clear() # free up the memory
+        self.timer.finish_epoch(trainer.current_epoch)
 
     def on_validation_batch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier, outputs, batch, batch_idx):
         section = "val"

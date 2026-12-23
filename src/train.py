@@ -12,6 +12,7 @@ from src.data import ImageDataModule
 from src.net import Classifier
 from src.net_v2 import ModelClassifier
 from src.utils.callbacks import CallbackClearML
+from src.utils.epoch_timer import EpochTimer
 from src.utils.clearml import clearml_configuration, clearml_init
 from src.utils.export import export_handler
 from src.utils.logger import LoggerStdOut
@@ -65,10 +66,12 @@ checkpoint_callback.CHECKPOINT_NAME_LAST = "{epoch}-{val_acc:.2f}-{val_loss:.2f}
 lr_monitor = LearningRateMonitor(logging_interval="step")
 
 # create callbacks
+epoch_timer = EpochTimer()
 ls_callback = [
+    epoch_timer,
     checkpoint_callback,
     lr_monitor,
-    CallbackClearML()
+    CallbackClearML(epoch_timer)
 ]
 
 if d_train.early_stopping.patience > 0:
