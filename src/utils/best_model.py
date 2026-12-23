@@ -17,20 +17,27 @@ class BestModelUploader(Callback):
         self.output_model = None  # the final export updates this one instead of registering a second
         self._last_time = None
         self._last_path = ""
+        self._copies = []
 
     def on_train_start(self, trainer, pl_module):
         self._last_time = time.monotonic()
 
     def on_train_epoch_start(self, trainer, pl_module):
         path = self.checkpoint.best_model_path
-        if not path or path == self._last_path or time.monotonic() - self._last_time < self.every_seconds:
+        if not path or path == self._last_path:
             return
-        self._last_time, self._last_path = time.monotonic(), path
         try:
-            # a copy: the checkpoint callback deletes this file as soon as a better one exists, and the upload runs in the background
-            copy = os.path.join("export_model", "best-so-far.ckpt")
+            # a large file gets more time, at 0.5 MB/s, so that uploads do not pile up: ClearML makes the training wait when two are pending
+            if time.monotonic() - self._last_time < max(self.every_seconds, os.path.getsize(path) / 500_000):
+                return
+            self._last_time, self._last_path = time.monotonic(), path
+            # a copy: the checkpoint callback deletes this file as soon as a better one exists, and the upload runs in the background. Every upload has its own file, because an earlier one may still be reading its copy; ClearML has at most two pending, so older copies can go
             os.makedirs("export_model", exist_ok=True)
+            copy = os.path.join("export_model", f"best-so-far-{trainer.current_epoch}.ckpt")
             shutil.copyfile(path, copy)
+            self._copies.append(copy)
+            while len(self._copies) > 3:
+                os.remove(self._copies.pop(0))
             if self.output_model is None:
                 self.output_model = OutputModel(task=Task.current_task(), name=self.name, framework="Pytorch")
                 self.output_model.update_design(config_dict={"net": self.d_model.architecture, "input_size": self.d_model.input_size})

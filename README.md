@@ -89,7 +89,7 @@ Set them in the task's Docker arguments, such as `-e DATALOADER_WORKERS=8`.
 ## Tests
 
 ```bash
-CLEARML_OFFLINE_MODE=1 PYTHONPATH=.:src python -m pytest test/test_*report.py test/test_optim.py test/test_ema.py test/test_lr_suggestion.py test/test_image_store.py test/test_eager_loader.py test/test_batch_normalize.py test/test_s3_download.py
+CLEARML_OFFLINE_MODE=1 PYTHONPATH=.:src python -m pytest test/test_*report.py test/test_optim.py test/test_ema.py test/test_lr_suggestion.py test/test_image_store.py test/test_eager_loader.py test/test_batch_normalize.py test/test_s3_download.py test/test_splitter.py test/test_export.py
 ```
 
 The other files in `test/` are scripts that need a ClearML server.

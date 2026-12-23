@@ -188,6 +188,9 @@ class ImageDataModule(pl.LightningDataModule):
                 self.classes_name = self.d_metadata.get('class_names')
                 self.__log_distribution_data_clearml(self.d_metadata)
                 self.__log_data_check(self.d_metadata)
+                emptied = self.d_metadata["classes_emptied"]
+                if emptied and self.d_custom_config.mode == "training":
+                    raise ValueError(f"every training image of {', '.join(emptied)} is a copy of a validation or test image, so nothing is left to learn from. Is the same folder under dataset-train and dataset-test? (4_Custom/remove_copies = False trains on the copies anyway)")
                 self.prepare_data_has_downloaded = True
 
             except Exception as e:

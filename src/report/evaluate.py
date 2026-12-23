@@ -97,15 +97,20 @@ def sweep_thresholds(result: SplitResult, positive: int) -> Sweep:
 @torch.no_grad()
 def predict(model, loader, samples, name: str, classes: List[str], prepare) -> SplitResult:
     """Run the model over an unshuffled loader; `samples` are its (path, label) pairs in the same order."""
-    was_training = model.training
-    model.eval()
+    was_training, home = model.training, model.device
+    # Lightning leaves the model on the CPU after a fit or test
+    device = torch.device("cuda") if torch.cuda.is_available() else home
     logits, labels = [], []
-    for batch in loader:
-        batch = [part.to(model.device, non_blocking=True) for part in batch]
-        images, target = prepare(batch, 0)
-        logits.append(model(images).float().cpu())
-        labels.append(target.cpu())
-    model.train(was_training)
+    try:
+        model.to(device).eval()
+        for batch in loader:
+            batch = [part.to(device, non_blocking=True) for part in batch]
+            images, target = prepare(batch, 0)
+            logits.append(model(images).float().cpu())
+            labels.append(target.cpu())
+    finally:
+        # back where it was: TorchScript remembers the device it was exported from
+        model.to(home).train(was_training)
     logits, labels = torch.cat(logits), torch.cat(labels)
     assert labels.tolist() == [label for _, label in samples], "the loader's order differs from the list of images"
     return SplitResult(

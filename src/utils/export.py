@@ -46,7 +46,20 @@ def export_upload_model(d_model: ModelConfig,
 
 
 def check_onnx(model_classifier: ModelClassifier, path_onnx: str, sample: torch.Tensor):
-    """Does the ONNX file answer the same as the model it was made from?"""
+    """Does the ONNX file answer the same as the model it was made from? A check that cannot run is a warning, never a reason to keep the file back."""
+    try:
+        difference = onnx_difference(model_classifier, path_onnx, sample)
+    except Exception as e:
+        print("⚠️ could not check the ONNX file:", e)
+        Task.current_task().add_tags(["⚠️ onnx not checked"])
+        return
+    print(f"ONNX vs PyTorch: largest difference {difference:.2e}")
+    Task.current_task().get_logger().report_single_value("onnx: largest difference", difference)
+    if not difference <= 1e-2:  # also true for NaN
+        Task.current_task().add_tags(["⚠️ onnx differs"])
+
+
+def onnx_difference(model_classifier: ModelClassifier, path_onnx: str, sample: torch.Tensor) -> float:
     import onnxruntime
 
     model_classifier.eval()
@@ -54,11 +67,7 @@ def check_onnx(model_classifier: ModelClassifier, path_onnx: str, sample: torch.
         expected = model_classifier(sample.to(model_classifier.device)).cpu().numpy()
     session = onnxruntime.InferenceSession(path_onnx, providers=["CPUExecutionProvider"])
     got = session.run(None, {session.get_inputs()[0].name: sample.numpy()})[0]
-    difference = float(abs(expected - got).max())
-    print(f"ONNX vs PyTorch: largest difference {difference:.2e}")
-    Task.current_task().get_logger().report_single_value("onnx: largest difference", difference)
-    if difference > 1e-2:
-        Task.current_task().add_tags(["⚠️ onnx differs"])
+    return float(abs(expected - got).max())
 
 
 def export_handler(

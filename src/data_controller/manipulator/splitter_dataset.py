@@ -9,14 +9,15 @@ from src.schema.config import DataConfig
 from src.data_controller.image_store import ImageStore, label_conflicts, split_out_copies
 from clearml import Task
 
-random.seed(1) 
+# not RANDOM_SEED: runs with different seeds must be validated on the same images. 32 is the default of RANDOM_SEED, so the split stays the one of earlier runs
+SPLIT_SEED = 32
 
 
-def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio):
+def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio, rng):
     """
     Split the dataset into train, validation, and test sets.
     """
-    random.shuffle(images_and_cls_idx)
+    rng.shuffle(images_and_cls_idx)
     num_images = len(images_and_cls_idx)
     train_count = int(train_ratio * num_images)
     val_count = int(val_ratio * num_images)
@@ -28,9 +29,10 @@ def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio):
 
 def __splitting_and_get_metadata(data_mapped:dict, train_ratio:float, val_ratio:float, metadata:dict, is_test_dataset_exist:bool):
     ls_train_dataset, ls_val_dataset, ls_test_dataset = [], [], []
+    rng = random.Random(SPLIT_SEED)
 
     for label_class, ls_images_file_cls_index in data_mapped.items():
-        train, val, test = __split_dataset_based_class(ls_images_file_cls_index, train_ratio, val_ratio)
+        train, val, test = __split_dataset_based_class(ls_images_file_cls_index, train_ratio, val_ratio, rng)
 
         if is_test_dataset_exist:
             val.extend(test)
@@ -140,9 +142,13 @@ def splitter_dataset(d_dataset:DataConfig, path_dir_train, path_dir_test, store:
     ls_train_dataset, metadata["copies_removed"] = (ls_train_dataset, copies) if remove_copies else (ls_train_dataset + copies, [])
     metadata["copies_found"] = len(copies)
     metadata["label_conflicts"] = label_conflicts(ls_train_dataset + copies + ls_val_dataset + ls_test_dataset, store.digests)
-    for label_class in metadata["count"]["train"]:
+    metadata["classes_emptied"] = []
+    for label_class, before in metadata["count"]["train"].items():
         index = class_names_train.index(label_class)
-        metadata["count"]["train"][label_class] = sum(1 for _, label in ls_train_dataset if label == index)
+        left = sum(1 for _, label in ls_train_dataset if label == index)
+        metadata["count"]["train"][label_class] = left
+        if before and not left:
+            metadata["classes_emptied"].append(label_class)
     if copies:
         print(f"⚠️ {len(copies)} training images are identical to a validation or test image: " + ("removed from training" if remove_copies else "KEPT, so the results are too good (4_Custom/remove_copies is off)"))
     if metadata["label_conflicts"]:
