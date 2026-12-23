@@ -11,6 +11,7 @@ import src.env  # load environment variables
 from src.data import ImageDataModule
 from src.net import Classifier
 from src.net_v2 import ModelClassifier
+from src.utils.best_model import BestModelUploader
 from src.utils.callbacks import CallbackClearML
 from src.utils.epoch_timer import EpochTimer
 from src.utils.clearml import clearml_configuration, clearml_init
@@ -75,6 +76,11 @@ ls_callback = [
     TQDMProgressBar(refresh_rate=20),
     CallbackClearML(epoch_timer)
 ]
+
+best_model_uploader = None
+if os.getenv("DEBUG", "no") == "no":
+    best_model_uploader = BestModelUploader(checkpoint_callback, d_model)
+    ls_callback.append(best_model_uploader)
 
 if d_train.early_stopping.patience > 0:
     early_stop_callback = EarlyStopping(
@@ -176,6 +182,7 @@ if d_custom.mode == "training" and os.getenv("DEBUG", "no") == "no":
         checkpoint_callback=checkpoint_callback, 
         model_classifier=model_classifier, 
         d_data=d_data_config, 
-        d_model=d_model, 
+        d_model=d_model,
+        best_model=best_model_uploader.output_model,
     )
 

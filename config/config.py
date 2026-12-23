@@ -21,9 +21,10 @@ args_train = {
     "weight_decay": 0,
     "momentum": 0.9,
     "lr": 1.0e-3,
-    "lr_scheduler": "reduce_on_plateau", # step/multistep/reduce_on_plateau
-    "lr_step_size": 7,
-    "lr_decay_rate": 0.5,
+    "lr_scheduler": "none", # none/cosine/step/reduce_on_plateau
+    "lr_warmup_epochs": 1, # cosine only
+    "lr_step_size": 7, # step: every n epochs; reduce_on_plateau: after n epochs without a lower val_loss
+    "lr_decay_rate": 0.5, # step and reduce_on_plateau multiply the learning rate by this
     "precision": 16,
     "early_stopping": {
         "patience": 15,

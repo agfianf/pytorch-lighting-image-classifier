@@ -22,9 +22,7 @@ from config.list_models import list_models as ls_models_library
 from src.schema.config import DataConfig, ModelConfig, TrainConfig
 from utils.utils_roc import generate_plot_one_vs_one, generate_plot_one_vs_rest
 from schema.net_v2 import OutputStep
-from timm.optim.optim_factory import create_optimizer, create_optimizer_v2
-from timm.scheduler.scheduler_factory import create_scheduler_v2
-from config.list_timm_of_optimizer import LIST_OPTIMIZERS_TIMM
+from src.utils.optim import build_optimizers
 import timm
 import uuid
 
@@ -131,16 +129,12 @@ class ModelClassifier(pl.LightningModule):
 
 
     def configure_optimizers(self):
-        opt_name = self.d_train.optimizer.lower()
-        if opt_name not in LIST_OPTIMIZERS_TIMM:
-            opt_name = "adamw"
-        
-        optimizer = create_optimizer_v2(
-            model_or_params=self.model.parameters(), 
-            opt=opt_name, 
-            lr=self.learning_rate
+        total_steps = int(self.trainer.estimated_stepping_batches)
+        epochs = max(1, self.trainer.max_epochs or 1)
+        return build_optimizers(
+            self.model, self.d_train, lr=self.learning_rate,
+            total_steps=total_steps, steps_per_epoch=max(1, total_steps // epochs)
         )
-        return optimizer
 
     def forward(self, x):
         return self.model(x)
