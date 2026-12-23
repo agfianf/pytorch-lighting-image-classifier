@@ -48,6 +48,8 @@ args_model = {
 args_custom = {
     "tags_exclude": ["drop"],
     "mode": "training",
+    # take training images out that are identical to a validation or test image
+    "remove_copies": True,
     # "tags_to_class": {
     #     "keep": ["keep"],
     #     "drop": ["drop", "background", "skip", "blur", "remove"]

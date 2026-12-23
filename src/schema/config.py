@@ -39,6 +39,7 @@ class ModelConfig(BaseModel):
 class CustomConfig(BaseModel):
     tags_exclude:List[str]
     mode:str
+    remove_copies:bool = True
     tags_to_class:Optional[Dict[str, List[str]]]
 
 

@@ -4,7 +4,6 @@ import traceback
 
 import albumentations as al
 import lightning.pytorch as pl
-import numpy as np
 import plotly.graph_objects as go
 import torch
 import torchvision.transforms as transforms
@@ -17,12 +16,10 @@ from torchvision.transforms import transforms as tr
 from src.augment.autosegment import ClassificationPresetTrain
 from src.augment.custom import CustomAugmentation
 from src.data_controller.downloader.manager import DownloaderManager
+from src.data_controller.image_store import ImageStore
 from src.data_controller.manipulator.splitter_dataset import splitter_dataset
 from src.schema.config import DataConfig, ModelConfig, TrainConfig, CustomConfig
-import math
 import os
-import time
-from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 
@@ -71,31 +68,21 @@ def _decode_cache_max_bytes() -> int:
 
 
 class ImageDatasetBinsho(Dataset):
-    def __init__(self, data, transform, classes, aug_type, cache=None):
+    def __init__(self, data, transform, classes, aug_type, store: ImageStore):
         self.data = data
         self.classes = classes
         self.aug_type = aug_type
-        # path -> uint8 RGB image already resized to input_size (custom pipeline only)
-        self.cache = cache
-        if self.aug_type in ['custom']:
-            self.transform = al.Compose(transform)
-        if self.aug_type in ['ra', 'ta_wide', 'augmix', 'imagenet', 'cifar10', 'svhn']:
-            self.transform = tr.Compose(transform)
+        self.store = store
+        self.transform = al.Compose(transform) if aug_type == 'custom' else tr.Compose(transform)
 
     def __len__(self):
         return len(self.data)
-    
+
     def __read_data(self, fp_img):
-        if self.aug_type in ['custom']:
-            x_image = self.cache.get(fp_img) if self.cache else None
-            if x_image is None:
-                x_image = np.array(Image.open(fp_img).convert("RGB"))   # to cv2 format
-            # the pipeline starts with Resize(input_size), a no-op on a cached image
+        x_image = self.store.get(fp_img)  # RGB, already input_size x input_size
+        if self.aug_type == 'custom':
             return self.transform(image=x_image)["image"]
-        pil_img = Image.open(fp_img).convert("RGB") # RGB format!
-        if self.aug_type in ['ra', 'ta_wide', 'augmix', 'imagenet', 'cifar10', 'svhn']:
-            # print("self.aug_type", self.aug_type, fp_img, pil_img.size)
-            return self.transform(pil_img)
+        return self.transform(Image.fromarray(x_image))
 
     def __getitem__(self, index):
         fp_img, y = self.data[index]
@@ -116,7 +103,11 @@ class ImageDataModule(pl.LightningDataModule):
         self.data_dir = d_dataset.dir_dataset_train
         
         self.batch_size = d_train.batch
-        self._decoded = {}   # shared decode cache, see __fill_decode_cache
+        self.store = ImageStore(
+            input_size=d_model.input_size,
+            max_bytes=_decode_cache_max_bytes(),
+            enabled=os.environ.get("DECODE_CACHE", "1") != "0",
+        )
         self.num_workers = _dataloader_workers()
         self.num_workers_eval = max(1, self.num_workers // 2) if self.num_workers else 0
         print(f"dataloader workers: train={self.num_workers} eval={self.num_workers_eval}")
@@ -187,11 +178,14 @@ class ImageDataModule(pl.LightningDataModule):
                 ) =  splitter_dataset(
                     d_dataset=self.d_dataset,
                     path_dir_train=output_dir_train,
-                    path_dir_test=output_dir_test
+                    path_dir_test=output_dir_test,
+                    store=self.store,
+                    remove_copies=self.d_custom_config.remove_copies,
                 )
                 
                 self.classes_name = self.d_metadata.get('class_names')
                 self.__log_distribution_data_clearml(self.d_metadata)
+                self.__log_data_check(self.d_metadata)
                 self.prepare_data_has_downloaded = True
 
             except Exception as e:
@@ -203,40 +197,7 @@ class ImageDataModule(pl.LightningDataModule):
         else:
             print("we has_downloaded your data")
 
-    def __fill_decode_cache(self, ls_data):
-        """Decode each image once and keep it at input_size, in RAM.
-
-        The custom pipeline starts with a deterministic Resize(input_size), so its result can be computed once per image instead of once per image per epoch. It is computed the way production does it (full decode, then albumentations Resize, bilinear), so cached pixels equal what the old per-epoch path produced. Workers are forked after this, so they share the arrays copy-on-write. Off with DECODE_CACHE=0; skipped when the cache would pass DECODE_CACHE_MAX_GB (default 8).
-        """
-        if self.d_dataset.augment_type != 'custom' or os.environ.get("DECODE_CACHE", "1") == "0":
-            return
-        todo = sorted({fp for fp, _ in ls_data} - self._decoded.keys())
-        if not todo:
-            return
-        size = self.d_model.input_size
-        need = (len(todo) + len(self._decoded)) * size * size * 3
-        if need > _decode_cache_max_bytes():
-            print(f"decode cache skipped: {need / 1024**3:.1f} GB > DECODE_CACHE_MAX_GB")
-            return
-        head = al.Compose(self.augment._required_head())
-
-        def decode(fp):
-            return fp, head(image=np.array(Image.open(fp).convert("RGB")))["image"]
-
-        t0 = time.perf_counter()
-        # PIL decode and cv2 resize release the GIL, so threads scale (and avoid the forked-child CPU pinning that _worker_init works around)
-        with ThreadPoolExecutor(max_workers=max(1, _dataloader_workers())) as ex:
-            for fp, img in ex.map(decode, todo):
-                self._decoded[fp] = img
-        print(f"decode cache: +{len(todo)} images in {time.perf_counter() - t0:.1f} s, "
-              f"{len(self._decoded)} total, {need / 1024**2:.0f} MB")
-
     def setup(self, stage: str):
-        self.__select_augment()
-        if stage == "fit":
-            self.__fill_decode_cache(self.ls_train_dataset + self.ls_val_dataset)
-        if stage == "test":
-            self.__fill_decode_cache(self.ls_test_dataset)
         # get list of data
         # Assign train/val datasets for use in dataloaders
         if stage == "fit":
@@ -245,14 +206,14 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=self.augment.get_list_train(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                cache=self._decoded,
+                store=self.store,
             )
             self.data_val = ImageDatasetBinsho(
                 self.ls_val_dataset,
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                cache=self._decoded,
+                store=self.store,
             )
         # Assign test dataset for use in dataloader(s)
         if stage == "test":
@@ -261,7 +222,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=self.augment.get_list_test(),
                 classes=self.d_dataset.classes,
                 aug_type=self.d_dataset.augment_type,
-                cache=self._decoded,
+                store=self.store,
             )
 
     def on_after_batch_transfer(self, batch, dataloader_idx):
@@ -315,6 +276,22 @@ class ImageDataModule(pl.LightningDataModule):
 
 
     # --------------------- LOG DATA ---------------------
+    def __log_data_check(self, d_metadata):
+        """Copies between the splits and images with two labels, as a table and as tags on the task."""
+        def short(path):
+            return "/".join(path.split(os.sep)[-3:])
+
+        rows = [["copy of a validation/test image, removed from training", short(path), self.classes_name[label]] for path, label in d_metadata["copies_removed"]]
+        for number, group in enumerate(d_metadata["label_conflicts"], start=1):
+            rows += [[f"same image, different labels (group {number})", short(path), self.classes_name[label]] for path, label in group]
+        task = Task.current_task()
+        task.get_logger().report_single_value("data: copies of val/test in train", d_metadata["copies_found"])
+        task.get_logger().report_single_value("data: images with two labels", len(d_metadata["label_conflicts"]))
+        if d_metadata["copies_found"] and not d_metadata["copies_removed"]:
+            task.add_tags(["⚠️ test images in training"])
+        if rows:
+            task.get_logger().report_table("Data check", "problems", iteration=0, table_plot=[["Problem", "Image", "Label"]] + rows[:500])
+
     def __log_distribution_data_clearml(self, d_metadata):
         """
         Log distribution data to clearml.
@@ -395,7 +372,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=augment_viz.get_list_train(),
                 classes=self.classes_name,
                 aug_type=self.d_dataset.augment_type,
-                cache=self._decoded,
+                store=self.store,
             )
 
         if "val" in section or "test" in section:
@@ -404,7 +381,7 @@ class ImageDataModule(pl.LightningDataModule):
                 transform=augment_viz.get_list_test(),
                 classes=self.classes_name,
                 aug_type=self.d_dataset.augment_type,
-                cache=self._decoded,
+                store=self.store,
             )
 
         for i in range(len(ls_viz_data)):

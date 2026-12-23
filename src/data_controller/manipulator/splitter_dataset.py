@@ -1,13 +1,12 @@
 import os
 import random
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 
 from rich import print
 
 from config.default import TrainingConfig
 from src.schema.config import DataConfig
-from utils.utils import check_image_health
+from src.data_controller.image_store import ImageStore, label_conflicts, split_out_copies
 from clearml import Task
 
 random.seed(1) 
@@ -46,24 +45,21 @@ def __splitting_and_get_metadata(data_mapped:dict, train_ratio:float, val_ratio:
         metadata["count"]["test"][label_class] = len(test)
     return ls_train_dataset, ls_val_dataset, ls_test_dataset
 
-def __mapping_data_dict(path_dir_section:str, class_names_train:list):
+def __mapping_data_dict(path_dir_section:str, class_names_train:list, store:ImageStore):
     data = defaultdict(list)
     print('🔨 Mapping data...')
     print(class_names_train)
-    # cv2.imread decodes the full frame (~170 ms for a 7221x2322 lorry JPEG) and releases the GIL, so threads cut the check ~7x (2511 imgs: ~7 min -> ~1 min on Server 3)
-    n_threads = min(16, os.cpu_count() or 1)
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
-        for single_class in class_names_train:
-            single_class_dir = os.path.join(path_dir_section, single_class)
-            # sorted: os.listdir order depends on the filesystem, so without it the seeded shuffle gives a different split on another host or after a fresh download
-            ls_img_path = [os.path.join(single_class_dir, f) for f in sorted(os.listdir(single_class_dir))]
-            for img_path, is_ok in zip(ls_img_path, executor.map(check_image_health, ls_img_path)):
-                if is_ok:
-                    data[single_class].append((img_path, class_names_train.index(single_class)))
+    for index, single_class in enumerate(class_names_train):
+        single_class_dir = os.path.join(path_dir_section, single_class)
+        if not os.path.isdir(single_class_dir):
+            continue  # a test set does not have to hold every class
+        # sorted: os.listdir order depends on the filesystem, so without it the seeded shuffle gives a different split on another host or after a fresh download
+        ls_img_path = [os.path.join(single_class_dir, f) for f in sorted(os.listdir(single_class_dir))]
+        data[single_class] = [(img_path, index) for img_path in store.check_all(ls_img_path)]
     return data
 
 
-def splitter_dataset(d_dataset:DataConfig, path_dir_train, path_dir_test):
+def splitter_dataset(d_dataset:DataConfig, path_dir_train, path_dir_test, store:ImageStore, remove_copies:bool=True):
     """
     Get the list of images and labels.
     return
@@ -121,7 +117,8 @@ def splitter_dataset(d_dataset:DataConfig, path_dir_train, path_dir_test):
     # check all images can be read and collect them
     data_train_mapped = __mapping_data_dict(
         path_dir_section=path_dir_train, 
-        class_names_train=class_names_train
+        class_names_train=class_names_train,
+        store=store
     )
     ls_train_dataset, ls_val_dataset, ls_test_dataset = __splitting_and_get_metadata(
         data_mapped=data_train_mapped,
@@ -133,23 +130,28 @@ def splitter_dataset(d_dataset:DataConfig, path_dir_train, path_dir_test):
 
 
     if is_test_dataset_exist:
-        data_test_mapped = __mapping_data_dict(path_dir_test, class_names_train)
+        data_test_mapped = __mapping_data_dict(path_dir_test, class_names_train, store)
         for label_class, ls_images_file_cls_index in data_test_mapped.items():
             metadata["count"]["test"][label_class] = len(ls_images_file_cls_index)
             ls_test_dataset.extend(ls_images_file_cls_index)
 
-    # metadata 
+    # an image in both training and validation/test makes the result look better than the model is
+    ls_train_dataset, copies = split_out_copies(ls_train_dataset, ls_val_dataset + ls_test_dataset, store.digests)
+    ls_train_dataset, metadata["copies_removed"] = (ls_train_dataset, copies) if remove_copies else (ls_train_dataset + copies, [])
+    metadata["copies_found"] = len(copies)
+    metadata["label_conflicts"] = label_conflicts(ls_train_dataset + copies + ls_val_dataset + ls_test_dataset, store.digests)
+    for label_class in metadata["count"]["train"]:
+        index = class_names_train.index(label_class)
+        metadata["count"]["train"][label_class] = sum(1 for _, label in ls_train_dataset if label == index)
+    if copies:
+        print(f"⚠️ {len(copies)} training images are identical to a validation or test image: " + ("removed from training" if remove_copies else "KEPT, so the results are too good (4_Custom/remove_copies is off)"))
+    if metadata["label_conflicts"]:
+        print(f"⚠️ {len(metadata['label_conflicts'])} images appear with more than one label, see the table 'Data check'")
+
+    # metadata
     metadata["count_section"]["train"] = len(ls_train_dataset)
     metadata["count_section"]["val"] = len(ls_val_dataset)
     metadata["count_section"]["test"] = len(ls_test_dataset)
 
-    print(metadata)
+    print({k: metadata[k] for k in ("class_names", "ratio", "count", "count_section", "copies_found")})
     return data_train_mapped, ls_train_dataset, ls_val_dataset, ls_test_dataset, metadata
-
-
-if __name__ == "__main__":
-    from config.default import TrainingConfig
-    path_dir_train = "/mnt/hdd_2/agfian/common-project/classifier/pytorch-lighting-image-classifier/src/data_controller/downloader/dataset-testing/train"
-    path_dir_test = "/mnt/hdd_2/agfian/common-project/classifier/pytorch-lighting-image-classifier/src/data_controller/downloader/dataset-testing/test"
-    
-    splitter_dataset(TrainingConfig, path_dir_train, path_dir_test)
