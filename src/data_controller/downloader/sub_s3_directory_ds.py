@@ -16,6 +16,8 @@ class S3DirectoryDownloader:
     def extract_dict_format_from_s3_url(s3_url):
         if "s3://" not in s3_url:
             s3_url = urljoin("http://10.8.0.66:9000", s3_url).replace('http', 's3')
+        # S3 lists by string prefix, so "data/foo" would also return "data/foo-2/..." and pull folders that are not in the config (even the test folder) into training. The trailing slash limits it to this folder.
+        s3_url = s3_url.rstrip("/") + "/"
         ls_urls = StorageManager.list(s3_url, return_full_path=True)
         dict_format = defaultdict(list)
         for url in ls_urls:

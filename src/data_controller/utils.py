@@ -83,19 +83,26 @@ class MinioDatasetDownloader:
             os.makedirs(class_dir, exist_ok=True)
             ls_class.add(class_name.capitalize())  # need_check_capital_class_name
 
+            # Objects with the same file name land on the same path. Group them, so two threads never write one file at the same time.
+            objects_by_destination = {}
+            for url in urls:
+                # Extract the filename from the URL
+                filename = url.split("/")[-1]
+
+                # Construct the object name from the URL
+                object_name = url.split(self.bucket_name + "/")[1]
+                destination_path = os.path.join(class_dir, filename)
+                objects_by_destination.setdefault(destination_path, []).append(object_name)
+            n_duplicates = len(urls) - len(objects_by_destination)
+            if n_duplicates:
+                counts["duplicate"] = counts.get("duplicate", 0) + n_duplicates
+
             # Use a thread pool to download each file in parallel
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = []
-                for url in urls:
-                    # Extract the filename from the URL
-                    filename = url.split("/")[-1]
-
-                    # Construct the object name from the URL
-                    object_name = url.split(self.bucket_name + "/")[1]
-
-                    # Download the object to the class directory
-                    destination_path = os.path.join(class_dir, filename)
-                    futures.append(executor.submit(self._fetch, object_name, destination_path))
+                futures = [
+                    executor.submit(self._fetch_last, object_names, destination_path)
+                    for destination_path, object_names in objects_by_destination.items()
+                ]
                 for future in futures:
                     status = future.result()
                     counts[status] = counts.get(status, 0) + 1
@@ -108,6 +115,17 @@ class MinioDatasetDownloader:
                 raise RuntimeError(f"{msg} (set ALLOW_PARTIAL_DOWNLOAD=1 to train anyway)")
             print(f"\t⚠️ {msg}; continuing because ALLOW_PARTIAL_DOWNLOAD=1")
         return ls_class
+
+    def _fetch_last(self, object_names: list, destination_path: str) -> str:
+        """Download the last of the objects that share one destination; warn when their content differs, because only one can be kept."""
+        if len(object_names) > 1:
+            try:
+                etags = {self.minio_client.stat_object(self.bucket_name, name).etag for name in object_names}
+                if len(etags) > 1:
+                    print(f"\t⚠️ same file name, different content, keeping the last one: {object_names}")
+            except Exception as e:
+                print(f"\t⚠️ could not compare duplicates {object_names}: {type(e).__name__}: {e}")
+        return self._fetch(object_names[-1], destination_path)
 
     def _fetch(self, object_name: str, destination_path: str) -> str:
         """Download one object unless the same file is already there from an earlier run (same size, saved after the object last changed)."""
