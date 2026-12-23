@@ -16,6 +16,7 @@ from torchvision.transforms import transforms as tr
 from src.augment.autosegment import ClassificationPresetTrain
 from src.augment.custom import CustomAugmentation
 from src.data_controller.downloader.manager import DownloaderManager
+from src.data_controller.eager_loader import EagerDataLoader
 from src.data_controller.image_store import ImageStore
 from src.data_controller.manipulator.splitter_dataset import splitter_dataset
 from src.schema.config import DataConfig, ModelConfig, TrainConfig, CustomConfig
@@ -242,7 +243,7 @@ class ImageDataModule(pl.LightningDataModule):
 
     def train_dataloader(self):
         print("\nbatch_size_train:", self.batch_size)
-        return DataLoader(
+        return EagerDataLoader(
             self.data_train,
             batch_size=self.batch_size,
             shuffle=True,
@@ -255,8 +256,8 @@ class ImageDataModule(pl.LightningDataModule):
     def val_dataloader(self):
         batch_size_val = self._eval_batch_size()
         print("\nbatch_size_val:", batch_size_val)
-        return DataLoader(
-            self.data_val, 
+        return EagerDataLoader(
+            self.data_val,
             batch_size=batch_size_val, 
             num_workers=self.num_workers_eval,
             pin_memory=True,
