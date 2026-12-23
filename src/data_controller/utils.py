@@ -117,7 +117,7 @@ class MinioDatasetDownloader:
         return ls_class
 
     def _fetch_last(self, object_names: list, destination_path: str) -> str:
-        """Download the last of the objects that share one destination; warn when their content differs, because only one can be kept."""
+        """Download the last of the objects that share one destination, or an earlier one when it fails; warn when their content differs, because only one can be kept."""
         if len(object_names) > 1:
             try:
                 etags = {self.minio_client.stat_object(self.bucket_name, name).etag for name in object_names}
@@ -125,7 +125,11 @@ class MinioDatasetDownloader:
                     print(f"\t⚠️ same file name, different content, keeping the last one: {object_names}")
             except Exception as e:
                 print(f"\t⚠️ could not compare duplicates {object_names}: {type(e).__name__}: {e}")
-        return self._fetch(object_names[-1], destination_path)
+        for object_name in reversed(object_names):
+            status = self._fetch(object_name, destination_path)
+            if status != "failed":
+                return status
+        return "failed"
 
     def _fetch(self, object_name: str, destination_path: str) -> str:
         """Download one object unless the same file is already there from an earlier run (same size, saved after the object last changed)."""
