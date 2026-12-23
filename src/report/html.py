@@ -151,7 +151,7 @@ def render(d: ReportData, max_mistakes: int = 24) -> str:
     if d.sweep and d.sweep.best:
         name, s = d.classes[d.sweep.positive], d.sweep
         p.append(f"<h2>Threshold for “{esc(name)}”</h2>")
-        text = f"The model answers “{esc(name)}” from a score of 0.5. On the validation images the best F1 is at <b>{s.best.value:.2f}</b>: {s.best.missed} missed and {s.best.false_alarms} false alarms."
+        text = f"The model answers “{esc(name)}” from a score of 0.5. On the validation images {'no other threshold is better' if s.best.value == 0.5 else f'the best F1 is at <b>{s.best.value:.2f}</b>'}: {s.best.missed} missed and {s.best.false_alarms} false alarms."
         if d.test_at_best:
             text += f" On the test images that threshold gives {d.test_at_best.missed} missed and {d.test_at_best.false_alarms} false alarms."
         p.append(f"<p>{text} Lower it when a miss costs more than a false alarm.</p>")

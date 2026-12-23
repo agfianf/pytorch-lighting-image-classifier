@@ -89,7 +89,8 @@ def at_threshold(result: SplitResult, positive: int, value: float) -> Threshold:
 
 def sweep_thresholds(result: SplitResult, positive: int) -> Sweep:
     points = [at_threshold(result, positive, v) for v in np.round(np.arange(0.05, 0.96, 0.05), 2)]
-    best = max(points, key=lambda p: 2 * p.precision * p.recall / max(1e-9, p.precision + p.recall))
+    # several thresholds can be equally good, all of them for a near-perfect model: then stay close to 0.5, the one the model uses
+    best = max(points, key=lambda p: (round(2 * p.precision * p.recall / max(1e-9, p.precision + p.recall), 6), -abs(p.value - 0.5)))
     return Sweep(positive=positive, points=points, best=best)
 
 

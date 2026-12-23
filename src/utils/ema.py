@@ -21,6 +21,7 @@ class WeightAverage(Callback):
         return pl_module.model.state_dict()  # shares memory with the model
 
     def on_train_start(self, trainer, pl_module):
+        self.steps, self.training_weights = 0, None  # the batch size and learning rate tuners train too
         self.average = {k: v.detach().clone() for k, v in self._tensors(pl_module).items()}
 
     @torch.no_grad()

@@ -35,6 +35,11 @@ def test_numbers():
     assert r.mistakes().tolist() == [2, 4]  # 0.9 sure, then 0.7 sure
 
 
+def test_equally_good_thresholds_leave_it_at_half():
+    r = result([0, 0, 1, 1], [0.01, 0.02, 0.98, 0.99])
+    assert sweep_thresholds(r, 1).best.value == 0.5
+
+
 def test_threshold():
     r = result([0, 0, 1, 1], [0.1, 0.45, 0.4, 0.9])
     low = at_threshold(r, 1, 0.4)
