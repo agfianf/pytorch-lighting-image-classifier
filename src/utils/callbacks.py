@@ -28,6 +28,7 @@ class CallbackClearML(Callback):
     def __init__(self, timer: EpochTimer) -> None:
         super().__init__()
         self.timer = timer
+        self.epochs = []  # one row per epoch, for the training report
         self.task:Task = Task.current_task()
         self.logger = self.task.get_logger()
     
@@ -58,6 +59,9 @@ class CallbackClearML(Callback):
         with self.timer.section("reporting"):
             self.__generate_report_epoch_end(section="train", **args)
         pl_module.output_train_step.clear() # free up the memory
+        row = {k: float(trainer.callback_metrics.get(k, float("nan"))) for k in ("train_loss", "train_acc", "val_loss", "val_acc")}
+        row["lr"] = trainer.optimizers[0].param_groups[0]["lr"]
+        self.epochs.append(row)
         self.timer.finish_epoch(trainer.current_epoch)
 
     def on_validation_epoch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier):

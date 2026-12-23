@@ -11,6 +11,7 @@ import src.env  # load environment variables
 from src.data import ImageDataModule
 from src.net import Classifier
 from src.net_v2 import ModelClassifier
+from src.report.publish import publish_report
 from src.utils.best_model import BestModelUploader
 from src.utils.callbacks import CallbackClearML
 from src.utils.epoch_timer import EpochTimer
@@ -69,12 +70,13 @@ lr_monitor = LearningRateMonitor(logging_interval="epoch")
 
 # create callbacks
 epoch_timer = EpochTimer()
+clearml_callback = CallbackClearML(epoch_timer)
 ls_callback = [
     epoch_timer,
     checkpoint_callback,
     lr_monitor,
     TQDMProgressBar(refresh_rate=20),
-    CallbackClearML(epoch_timer)
+    clearml_callback
 ]
 
 best_model_uploader = None
@@ -169,13 +171,15 @@ if d_custom.mode == "training":
     trainer.fit(model=model_classifier, datamodule=data_module)
 
     data_module.setup(stage="test")
-    trainer.test(datamodule=data_module)
+    trainer.test(datamodule=data_module, ckpt_path="best")  # leaves the best weights in model_classifier
+    publish_report(model_classifier, data_module, checkpoint_callback.best_model_path, clearml_callback.epochs, epoch_timer)
 
 elif d_custom.mode == "testing":
     log.sub_section("Testing Only")
 
     data_module.setup(stage="test")
     trainer.test(datamodule=data_module, model=model_classifier)
+    publish_report(model_classifier, data_module)
 
 if d_custom.mode == "training" and os.getenv("DEBUG", "no") == "no":
     export_handler(
