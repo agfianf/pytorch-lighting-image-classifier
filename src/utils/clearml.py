@@ -40,6 +40,31 @@ def clearml_init() -> Task:
     )
     return Task.current_task()
 
+def ignored_values(asked: dict, groups: dict) -> dict:
+    """Numbers set in the ClearML UI that the run does not use, as {name: (asked, used)}.
+
+    ClearML keeps the default, with only a line in the log, when a value does not fit the default's type.
+    """
+    out = {}
+
+    def walk(prefix, values):
+        for key, used in values.items():
+            name = f"{prefix}/{key}"
+            if isinstance(used, dict):
+                walk(name, used)
+            elif isinstance(used, (int, float)) and not isinstance(used, bool) and name in asked:
+                try:
+                    same = float(asked[name]) == float(used)
+                except (TypeError, ValueError):
+                    same = False
+                if not same:
+                    out[name] = (asked[name], used)
+
+    for group, values in groups.items():
+        walk(group, values)
+    return out
+
+
 def clearml_configuration() -> Tuple[DataConfig, TrainConfig, ModelConfig, CustomConfig]:
     task:Task = Task.current_task()
 
@@ -47,6 +72,14 @@ def clearml_configuration() -> Tuple[DataConfig, TrainConfig, ModelConfig, Custo
     task.connect(args_model, "2_Model")
     task.connect(args_train, "3_Training")
     task.connect(args_custom, "4_Custom")
+    ignored = ignored_values(
+        task.get_parameters(),
+        {"1_Data": args_data, "2_Model": args_model, "3_Training": args_train, "4_Custom": args_custom},
+    )
+    if ignored:
+        for name, (asked, used) in ignored.items():
+            print(f"⚠️ {name}: the task says {asked}, but {used} is used, because {asked} is not a {type(used).__name__}")
+        task.add_tags(["⚠️ setting ignored"])
 
     # update dataset yaml via clearml ui
     path_data_yaml = os.path.join(os.getcwd(), "config/datasets.yaml")
