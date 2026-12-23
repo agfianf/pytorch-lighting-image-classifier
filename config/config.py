@@ -26,7 +26,7 @@ args_train = {
     "lr_warmup_epochs": 1.0, # cosine only
     "lr_step_size": 7, # step: every n epochs; reduce_on_plateau: after n epochs without a lower val_loss
     "lr_decay_rate": 0.5, # step and reduce_on_plateau multiply the learning rate by this
-    "ema_decay": 0.0, # average the weights over about 1 / (1 - ema_decay) steps, such as 0.995; 0 is off
+    "ema_decay": 0.995, # validate and save the average of about the last 1 / (1 - ema_decay) steps; 0 is off
     "precision": 16,
     "early_stopping": {
         "patience": 15,

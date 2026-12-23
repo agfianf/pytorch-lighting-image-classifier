@@ -40,7 +40,7 @@ dataset-test:                  # leave empty to train without a test set
 | `3_Training/optimizer` | `adamw` | Any timm optimizer |
 | `3_Training/weight_decay`, `momentum` | 0, 0.9 | Reach the optimizer. Weight decay skips biases and norm layers; `adamw` does not use momentum |
 | `3_Training/lr_scheduler` | `none` | `none`, `cosine` (with `lr_warmup_epochs`), `step`, `reduce_on_plateau` (both with `lr_step_size` and `lr_decay_rate`) |
-| `3_Training/ema_decay` | 0 | Average the weights, such as 0.995. 0 is off |
+| `3_Training/ema_decay` | 0.995 | Validate and save the average of about the last 200 steps instead of the weights of one step. Steadier results, and usually a slightly better model. 0 is off |
 | `3_Training/tuner/batch_size` | True | Look for the largest batch that fits. On a GPU shared with other jobs, set a batch yourself and turn this off |
 | `3_Training/tuner/learning_rate` | False | Look for a learning rate. When the curve is too noisy to read, which is common with a small batch, `lr` is kept |
 | `3_Training/early_stopping/patience` | 15 | Stop after this many epochs without improvement. 0 is off |
