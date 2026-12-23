@@ -114,8 +114,6 @@ trainer = pl.Trainer(
     callbacks=ls_callback,
     precision=d_train.precision,
     default_root_dir="./tmp",
-    # every batch has the same shape, so letting cuDNN search for the fastest convolution once pays off
-    benchmark=True,
     log_every_n_steps=10
 )
 
