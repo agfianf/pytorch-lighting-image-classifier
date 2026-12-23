@@ -104,6 +104,7 @@ class ImageDataModule(pl.LightningDataModule):
         self.data_dir = d_dataset.dir_dataset_train
         
         self.batch_size = d_train.batch
+        self._mean_std = None
         self.store = ImageStore(
             input_size=d_model.input_size,
             max_bytes=_decode_cache_max_bytes(),
@@ -232,8 +233,10 @@ class ImageDataModule(pl.LightningDataModule):
             return batch  # to_onnx sends its sample input through this hook too; it is normalized already
         images, labels = batch
         if images.dtype == torch.uint8:
-            mean = torch.tensor(self.d_dataset.mean, device=images.device).view(1, 3, 1, 1) * 255
-            std = torch.tensor(self.d_dataset.std, device=images.device).view(1, 3, 1, 1) * 255
+            if self._mean_std is None or self._mean_std[0].device != images.device:
+                # made once: copying even these few numbers to the GPU makes the CPU wait for all work queued there
+                self._mean_std = [torch.tensor(v, device=images.device).view(1, 3, 1, 1) * 255 for v in (self.d_dataset.mean, self.d_dataset.std)]
+            mean, std = self._mean_std
             images = (images.float() - mean) / std
         return images.contiguous(memory_format=torch.channels_last), labels
 

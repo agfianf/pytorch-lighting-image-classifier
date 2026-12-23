@@ -18,7 +18,7 @@ def test_same_as_normalize_in_the_workers():
 
     raw = al.Compose(CustomAugmentation(input_size=224).get_list_test())(image=image)["image"]
     assert raw.dtype == torch.uint8
-    module = SimpleNamespace(d_dataset=SimpleNamespace(mean=MEAN, std=STD))
+    module = SimpleNamespace(d_dataset=SimpleNamespace(mean=MEAN, std=STD), _mean_std=None)
     after, _ = ImageDataModule.on_after_batch_transfer(module, (raw[None], torch.zeros(1)), 0)
     assert torch.allclose(after[0], before, atol=1e-5)
 

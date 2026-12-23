@@ -17,6 +17,7 @@ from src.utils.callbacks import CallbackClearML
 from src.utils.epoch_timer import EpochTimer
 from src.utils.clearml import clearml_configuration, clearml_init
 from src.utils.export import export_handler
+from src.utils.ema import WeightAverage
 from src.utils.logger import LoggerStdOut
 from src.utils.lr_suggestion import suggest_lr
 import math
@@ -78,6 +79,9 @@ ls_callback = [
     TQDMProgressBar(refresh_rate=20),
     clearml_callback
 ]
+
+if d_train.ema_decay > 0:
+    ls_callback.append(WeightAverage(d_train.ema_decay))
 
 best_model_uploader = None
 if os.getenv("DEBUG", "no") == "no":

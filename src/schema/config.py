@@ -26,6 +26,7 @@ class TrainConfig(BaseModel):
     lr_step_size:int
     lr_decay_rate:float
     lr_warmup_epochs:float = 1
+    ema_decay:float = 0
     precision:Union[int, str] = 16
     early_stopping: EarlyStopping
     tuner: TunerConfig

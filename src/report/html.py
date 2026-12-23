@@ -103,7 +103,7 @@ def findings(d: ReportData) -> List[tuple]:
     else:
         out.append(("good", "No training image is identical to a validation or test image."))
     if d.label_conflicts:
-        out.append(("check", f"{d.label_conflicts} images appear with two different labels. They are listed in ClearML under Plots, “Data check”."))
+        out.append(("check", f"{d.label_conflicts} image(s) appear with two different labels. They are listed in ClearML under Plots, “Data check”."))
     if d.epochs and d.best_epoch:
         n = len(d.epochs)
         if n >= 5 and d.best_epoch >= n - 1:
