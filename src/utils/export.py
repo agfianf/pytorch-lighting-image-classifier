@@ -53,6 +53,7 @@ def export_handler(
 
     path_export_model = "export_model"
     os.makedirs(path_export_model, exist_ok=True)
+    model_classifier.to(memory_format=torch.contiguous_format)
 
     input_sample = torch.randn((1, 3, d_model.input_size, d_model.input_size))
 

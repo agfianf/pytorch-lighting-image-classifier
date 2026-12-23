@@ -20,6 +20,10 @@ from rich import print
 from sklearn.metrics import precision_recall_fscore_support
 
 
+# how often the loss of a single training step is sent to ClearML
+REPORT_EVERY_N_STEPS = 10
+
+
 class CallbackClearML(Callback):
     def __init__(self, timer: EpochTimer) -> None:
         super().__init__()
@@ -55,10 +59,6 @@ class CallbackClearML(Callback):
             self.__generate_report_epoch_end(section="train", **args)
         pl_module.output_train_step.clear() # free up the memory
         self.timer.finish_epoch(trainer.current_epoch)
-
-    def on_validation_batch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier, outputs, batch, batch_idx):
-        section = "val"
-        self.__generate_report_step_end(outputs=outputs, section=section, pl_module=pl_module)
 
     def on_validation_epoch_end(self, trainer:pl.Trainer, pl_module:ModelClassifier):
         # losses, preds, labels, imgs
@@ -111,12 +111,14 @@ class CallbackClearML(Callback):
             loss = outputs.get("loss", 0)
         if section == "train":
             pl_module.log(f"{section}_loss", loss, on_step=True, on_epoch=False, prog_bar=True, logger=True)
-        self.logger.report_scalar(
-            title="Loss Step", 
-            series=f"loss_{section}", 
-            value=loss, 
-            iteration=pl_module.global_step
-        )
+        # reading a value off the GPU makes the CPU wait for it, so not every step
+        if pl_module.global_step % REPORT_EVERY_N_STEPS == 0:
+            self.logger.report_scalar(
+                title="Loss Step",
+                series=f"loss_{section}",
+                value=float(loss),
+                iteration=pl_module.global_step
+            )
 
     def __generate_report_epoch_end(self, 
             trainer:pl.Trainer, pl_module:ModelClassifier, 
@@ -124,7 +126,9 @@ class CallbackClearML(Callback):
             section:str="train"
         ):
         
-        loss = torch.stack([x for x in losses]).mean()
+        # weighted by batch size, so the smaller last batch does not count as much as a full one
+        sizes = torch.tensor([len(x) for x in labels], dtype=torch.float, device=losses[0].device)
+        loss = (torch.stack(list(losses)).float() * sizes).sum() / sizes.sum()
         
         args_metrics = {
             "preds": torch.cat([x for x in preds]),
@@ -162,7 +166,7 @@ class CallbackClearML(Callback):
         self.logger.report_scalar(title="Recall", series=f"{section}", value=recall, **args_cml)
 
         if section == "train":
-            self.logger.report_scalar("Learning Rate", "lr", pl_module.learning_rate, pl_module.current_epoch)
+            self.logger.report_scalar("Learning Rate", "lr", trainer.optimizers[0].param_groups[0]["lr"], pl_module.current_epoch)
 
         df_cm = pd.DataFrame(
             tensor_cm.cpu().numpy(),

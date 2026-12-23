@@ -4,7 +4,7 @@ import lightning.pytorch as pl
 import torch
 from clearml import OutputModel, Task
 from lightning.pytorch.callbacks import (EarlyStopping, LearningRateMonitor,
-                                         ModelCheckpoint)
+                                         ModelCheckpoint, TQDMProgressBar)
 from lightning.pytorch.tuner import Tuner
 
 import src.env  # load environment variables
@@ -16,6 +16,7 @@ from src.utils.epoch_timer import EpochTimer
 from src.utils.clearml import clearml_configuration, clearml_init
 from src.utils.export import export_handler
 from src.utils.logger import LoggerStdOut
+from src.utils.lr_suggestion import suggest_lr
 import math
 log = LoggerStdOut()
 
@@ -63,7 +64,7 @@ checkpoint_callback = ModelCheckpoint(
 checkpoint_callback.CHECKPOINT_NAME_LAST = "{epoch}-{val_acc:.2f}-{val_loss:.2f}-last"
 
 
-lr_monitor = LearningRateMonitor(logging_interval="step")
+lr_monitor = LearningRateMonitor(logging_interval="epoch")
 
 # create callbacks
 epoch_timer = EpochTimer()
@@ -71,6 +72,7 @@ ls_callback = [
     epoch_timer,
     checkpoint_callback,
     lr_monitor,
+    TQDMProgressBar(refresh_rate=20),
     CallbackClearML(epoch_timer)
 ]
 
@@ -104,6 +106,8 @@ trainer = pl.Trainer(
     callbacks=ls_callback,
     precision=d_train.precision,
     default_root_dir="./tmp",
+    # every batch has the same shape, so letting cuDNN search for the fastest convolution once pays off
+    benchmark=True,
     log_every_n_steps=10
 )
 
@@ -145,7 +149,14 @@ if d_custom.mode == "training":
         )
         fig = lr_finder.plot(suggest=True)
         Task.current_task().get_logger().report_matplotlib_figure("lr_finder", "lr_finder", iteration=0, figure=fig)
-        Task.current_task().set_parameter("_autoset/lr_finder", lr_finder.suggestion())
+        # lr_find has already set the model to Lightning's own suggestion; replace it, see src/utils/lr_suggestion.py
+        found = suggest_lr(lr_finder.results["lr"], lr_finder.results["loss"])
+        model_classifier.learning_rate = found or d_train.lr
+        if found is None:
+            print(f"⚠️ the LR finder curve is too noisy to read (batch {data_module.batch_size}): keeping lr={d_train.lr}")
+            task.add_tags(["⚠️ lr finder unreadable"])
+        print(f"💡 learning rate: {model_classifier.learning_rate}")
+        Task.current_task().set_parameter("_autoset/lr_finder", model_classifier.learning_rate)
 
     log.sub_section("Training Start")
     data_module.setup(stage="fit")

@@ -264,6 +264,21 @@ class ImageDataModule(pl.LightningDataModule):
                 cache=self._decoded,
             )
 
+    def on_after_batch_transfer(self, batch, dataloader_idx):
+        """Normalize uint8 batches on the device. Same result as albumentations' Normalize in the workers, for less CPU time and memory traffic."""
+        if isinstance(batch, torch.Tensor):
+            return batch  # to_onnx sends its sample input through this hook too; it is normalized already
+        images, labels = batch
+        if images.dtype == torch.uint8:
+            mean = torch.tensor(self.d_dataset.mean, device=images.device).view(1, 3, 1, 1) * 255
+            std = torch.tensor(self.d_dataset.std, device=images.device).view(1, 3, 1, 1) * 255
+            images = (images.float() - mean) / std
+        return images.contiguous(memory_format=torch.channels_last), labels
+
+    def _eval_batch_size(self) -> int:
+        """Validation and test keep no gradients, so they fit a larger batch than training; the results do not depend on it."""
+        return max(32, int(self.batch_size) * 2)
+
     def train_dataloader(self):
         print("\nbatch_size_train:", self.batch_size)
         return DataLoader(
@@ -277,9 +292,7 @@ class ImageDataModule(pl.LightningDataModule):
         )
 
     def val_dataloader(self):
-        batch_size_val = math.ceil(self.batch_size*0.15)
-        if batch_size_val <= 0:
-            batch_size_val=2
+        batch_size_val = self._eval_batch_size()
         print("\nbatch_size_val:", batch_size_val)
         return DataLoader(
             self.data_val, 
@@ -291,10 +304,10 @@ class ImageDataModule(pl.LightningDataModule):
         )
 
     def test_dataloader(self):
-        print("batch_size_test:", self.batch_size)
+        print("batch_size_test:", self._eval_batch_size())
         return DataLoader(
             self.data_test, 
-            batch_size=int(self.batch_size), 
+            batch_size=self._eval_batch_size(),
             num_workers=self.num_workers_eval,
             pin_memory=True,
             worker_init_fn=_worker_init,

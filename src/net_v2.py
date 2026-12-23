@@ -109,7 +109,8 @@ class ModelClassifier(pl.LightningModule):
             dropout=d_model.dropout,
             resume=d_model.resume
         )
-        self.model = self.model_creation.model
+        # channels_last is the layout the GPU's convolutions are fastest in; the batches get it in ImageDataModule
+        self.model = self.model_creation.model.to(memory_format=torch.channels_last)
         self.model_architecture = self.model_creation.architecture
 
         self.final_vram_memory = torch.cuda.max_memory_allocated() / 1024 ** 2  # Convert to MB
