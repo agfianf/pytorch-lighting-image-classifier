@@ -23,6 +23,29 @@ def test_unreadable_images_are_left_out(tmp_path):
     assert store.get(good).shape == (32, 32, 3)
 
 
+def test_grey_and_transparent_images_become_rgb(tmp_path):
+    Image.new("L", (50, 40), 100).save(tmp_path / "grey.png")
+    Image.new("RGBA", (50, 40), (10, 20, 30, 128)).save(tmp_path / "alpha.png")
+    store = make_store()
+    assert store.decode(str(tmp_path / "grey.png"))[0, 0].tolist() == [100, 100, 100]
+    assert store.decode(str(tmp_path / "alpha.png"))[0, 0].tolist() == [10, 20, 30]
+
+
+def test_images_of_the_input_size_can_be_changed_by_the_augmentation(tmp_path):
+    """Resize returns the same array then, and an augmentation writes into it."""
+    path = tmp_path / "same.png"
+    Image.new("RGB", (32, 32), "red").save(path)
+    store = make_store()
+    store.check_all([str(path)])
+    before = store.get(str(path)).copy()
+    from src.augment.custom import CustomAugmentation
+    import albumentations as al
+    augment = al.Compose(CustomAugmentation(input_size=32).get_list_train())
+    for _ in range(30):
+        augment(image=store.get(str(path)))
+    assert np.array_equal(store.get(str(path)), before)
+
+
 def test_over_the_limit_and_switched_off_give_the_same_pixels(tmp_path):
     paths = [save(tmp_path / f"{i}.png", i) for i in range(3)]
     full, one, off = make_store(), make_store(max_bytes=32 * 32 * 3), make_store(enabled=False)

@@ -27,7 +27,9 @@ class ImageStore:
 
     def decode(self, path: str) -> np.ndarray:
         with Image.open(path) as image:
-            return self._resize(image=np.array(image.convert("RGB")))["image"]
+            if image.mode != "RGB":  # convert() copies an RGB image too, a third of the time for a large photo
+                image = image.convert("RGB")
+            return self._resize(image=np.asarray(image))["image"]
 
     def get(self, path: str) -> np.ndarray:
         image = self.images.get(path)
