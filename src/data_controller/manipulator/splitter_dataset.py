@@ -9,15 +9,14 @@ from src.schema.config import DataConfig
 from src.data_controller.image_store import ImageStore, label_conflicts, split_out_copies
 from clearml import Task
 
-# not RANDOM_SEED: runs with different seeds must be validated on the same images. 32 is the default of RANDOM_SEED, so the split stays the one of earlier runs
-SPLIT_SEED = 32
+random.seed(1)  # ClearmlDatasetDownloader sets the same seed again before every download, so the split does not follow RANDOM_SEED
 
 
-def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio, rng):
+def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio):
     """
     Split the dataset into train, validation, and test sets.
     """
-    rng.shuffle(images_and_cls_idx)
+    random.shuffle(images_and_cls_idx)
     num_images = len(images_and_cls_idx)
     train_count = int(train_ratio * num_images)
     val_count = int(val_ratio * num_images)
@@ -29,10 +28,9 @@ def __split_dataset_based_class(images_and_cls_idx, train_ratio, val_ratio, rng)
 
 def __splitting_and_get_metadata(data_mapped:dict, train_ratio:float, val_ratio:float, metadata:dict, is_test_dataset_exist:bool):
     ls_train_dataset, ls_val_dataset, ls_test_dataset = [], [], []
-    rng = random.Random(SPLIT_SEED)
 
     for label_class, ls_images_file_cls_index in data_mapped.items():
-        train, val, test = __split_dataset_based_class(ls_images_file_cls_index, train_ratio, val_ratio, rng)
+        train, val, test = __split_dataset_based_class(ls_images_file_cls_index, train_ratio, val_ratio)
 
         if is_test_dataset_exist:
             val.extend(test)

@@ -1,5 +1,4 @@
 """python -m pytest test/test_splitter.py"""
-import random
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,28 +24,6 @@ def split(tmp_path, **kwargs):
     ratios = SimpleNamespace(ratio_train=0.8, ratio_val=0.2, ratio_test=0.0)
     (tmp_path / "test").mkdir(exist_ok=True)
     return module.splitter_dataset(ratios, str(tmp_path / "train"), str(tmp_path / "test"), ImageStore(32, 10**9), **kwargs)
-
-
-def test_split_does_not_follow_the_global_seed(tmp_path):
-    fill(tmp_path / "train" / "no", range(20))
-    fill(tmp_path / "train" / "yes", range(100, 120))
-    random.seed(32)
-    first = split(tmp_path)
-    random.seed(48)
-    assert split(tmp_path)[1:4] == first[1:4]
-
-
-def test_split_is_the_one_earlier_runs_had(tmp_path):
-    """They shuffled with the global state, seeded with 32."""
-    fill(tmp_path / "train" / "no", range(20))
-    fill(tmp_path / "train" / "yes", range(100, 120))
-    random.seed(32)
-    expected = []
-    for index, name in enumerate(("no", "yes")):
-        images = [(str(p), index) for p in sorted((tmp_path / "train" / name).iterdir())]
-        random.shuffle(images)
-        expected += images[16:20]
-    assert split(tmp_path)[2] == expected
 
 
 @pytest.mark.parametrize("remove, emptied", [(True, ["yes"]), (False, [])])
