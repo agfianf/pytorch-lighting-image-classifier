@@ -24,7 +24,9 @@ class TrainConfig(BaseModel):
     lr:float
     lr_scheduler:str
     lr_step_size:int
-    lr_decay_rate:int
+    lr_decay_rate:float
+    lr_warmup_epochs:float = 1
+    ema_decay:float = 0
     precision:Union[int, str] = 16
     early_stopping: EarlyStopping
     tuner: TunerConfig
@@ -39,6 +41,7 @@ class ModelConfig(BaseModel):
 class CustomConfig(BaseModel):
     tags_exclude:List[str]
     mode:str
+    remove_copies:bool = True
     tags_to_class:Optional[Dict[str, List[str]]]
 
 

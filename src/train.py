@@ -4,17 +4,22 @@ import lightning.pytorch as pl
 import torch
 from clearml import OutputModel, Task
 from lightning.pytorch.callbacks import (EarlyStopping, LearningRateMonitor,
-                                         ModelCheckpoint)
+                                         ModelCheckpoint, TQDMProgressBar)
 from lightning.pytorch.tuner import Tuner
 
 import src.env  # load environment variables
 from src.data import ImageDataModule
 from src.net import Classifier
 from src.net_v2 import ModelClassifier
+from src.report.publish import publish_report
+from src.utils.best_model import BestModelUploader
 from src.utils.callbacks import CallbackClearML
+from src.utils.epoch_timer import EpochTimer
 from src.utils.clearml import clearml_configuration, clearml_init
 from src.utils.export import export_handler
+from src.utils.ema import WeightAverage
 from src.utils.logger import LoggerStdOut
+from src.utils.lr_suggestion import suggest_lr
 import math
 log = LoggerStdOut()
 
@@ -62,14 +67,26 @@ checkpoint_callback = ModelCheckpoint(
 checkpoint_callback.CHECKPOINT_NAME_LAST = "{epoch}-{val_acc:.2f}-{val_loss:.2f}-last"
 
 
-lr_monitor = LearningRateMonitor(logging_interval="step")
+lr_monitor = LearningRateMonitor(logging_interval="epoch")
 
 # create callbacks
+epoch_timer = EpochTimer()
+clearml_callback = CallbackClearML(epoch_timer)
 ls_callback = [
+    epoch_timer,
     checkpoint_callback,
     lr_monitor,
-    CallbackClearML()
+    TQDMProgressBar(refresh_rate=20),
+    clearml_callback
 ]
+
+if d_train.ema_decay > 0:
+    ls_callback.append(WeightAverage(d_train.ema_decay))
+
+best_model_uploader = None
+if os.getenv("DEBUG", "no") == "no":
+    best_model_uploader = BestModelUploader(checkpoint_callback, d_model)
+    ls_callback.append(best_model_uploader)
 
 if d_train.early_stopping.patience > 0:
     early_stop_callback = EarlyStopping(
@@ -142,26 +159,36 @@ if d_custom.mode == "training":
         )
         fig = lr_finder.plot(suggest=True)
         Task.current_task().get_logger().report_matplotlib_figure("lr_finder", "lr_finder", iteration=0, figure=fig)
-        Task.current_task().set_parameter("_autoset/lr_finder", lr_finder.suggestion())
+        # lr_find has already set the model to Lightning's own suggestion; replace it, see src/utils/lr_suggestion.py
+        found = suggest_lr(lr_finder.results["lr"], lr_finder.results["loss"])
+        model_classifier.learning_rate = found or d_train.lr
+        if found is None:
+            print(f"⚠️ the LR finder curve is too noisy to read (batch {data_module.batch_size}): keeping lr={d_train.lr}")
+            task.add_tags(["⚠️ lr finder unreadable"])
+        print(f"💡 learning rate: {model_classifier.learning_rate}")
+        Task.current_task().set_parameter("_autoset/lr_finder", model_classifier.learning_rate)
 
     log.sub_section("Training Start")
     data_module.setup(stage="fit")
     trainer.fit(model=model_classifier, datamodule=data_module)
 
     data_module.setup(stage="test")
-    trainer.test(datamodule=data_module)
+    trainer.test(datamodule=data_module, ckpt_path="best")  # leaves the best weights in model_classifier
+    publish_report(model_classifier, data_module, checkpoint_callback.best_model_path, clearml_callback.epochs, epoch_timer)
 
 elif d_custom.mode == "testing":
     log.sub_section("Testing Only")
 
     data_module.setup(stage="test")
     trainer.test(datamodule=data_module, model=model_classifier)
+    publish_report(model_classifier, data_module)
 
 if d_custom.mode == "training" and os.getenv("DEBUG", "no") == "no":
     export_handler(
         checkpoint_callback=checkpoint_callback, 
         model_classifier=model_classifier, 
         d_data=d_data_config, 
-        d_model=d_model, 
+        d_model=d_model,
+        best_model=best_model_uploader.output_model,
     )
 

@@ -15,6 +15,7 @@ def export_upload_model(d_model: ModelConfig,
     name_upload: str,
     framework: str,
     path_weights: str,
+    output_model: OutputModel = None,
 ):
     """
     Export model to ONNX and TorchScript then upload to 51
@@ -22,7 +23,7 @@ def export_upload_model(d_model: ModelConfig,
 
     try:
         print(f"Uploading {name_upload}-{framework} >>>".upper())
-        output_model = OutputModel(
+        output_model = output_model or OutputModel(
             task=Task.current_task(),
             name=name_upload,
             framework=framework,
@@ -44,15 +45,42 @@ def export_upload_model(d_model: ModelConfig,
         print(f"Error Upload {name_upload}-{framework}".upper(), e)
 
 
+def check_onnx(model_classifier: ModelClassifier, path_onnx: str, sample: torch.Tensor):
+    """Does the ONNX file answer the same as the model it was made from? A check that cannot run is a warning, never a reason to keep the file back."""
+    try:
+        difference = onnx_difference(model_classifier, path_onnx, sample)
+    except Exception as e:
+        print("⚠️ could not check the ONNX file:", e)
+        Task.current_task().add_tags(["⚠️ onnx not checked"])
+        return
+    print(f"ONNX vs PyTorch: largest difference {difference:.2e}")
+    Task.current_task().get_logger().report_single_value("onnx: largest difference", difference)
+    if not difference <= 1e-2:  # also true for NaN
+        Task.current_task().add_tags(["⚠️ onnx differs"])
+
+
+def onnx_difference(model_classifier: ModelClassifier, path_onnx: str, sample: torch.Tensor) -> float:
+    import onnxruntime
+
+    model_classifier.eval()
+    with torch.no_grad():
+        expected = model_classifier(sample.to(model_classifier.device)).cpu().numpy()
+    session = onnxruntime.InferenceSession(path_onnx, providers=["CPUExecutionProvider"])
+    got = session.run(None, {session.get_inputs()[0].name: sample.numpy()})[0]
+    return float(abs(expected - got).max())
+
+
 def export_handler(
         checkpoint_callback: ModelCheckpoint, 
         d_model: ModelConfig,
         model_classifier: ModelClassifier,
         d_data: DataConfig,
+        best_model: OutputModel = None,
     ):
 
     path_export_model = "export_model"
     os.makedirs(path_export_model, exist_ok=True)
+    model_classifier.to(memory_format=torch.contiguous_format)
 
     input_sample = torch.randn((1, 3, d_model.input_size, d_model.input_size))
 
@@ -62,6 +90,7 @@ def export_handler(
             "name_upload": "best-raw",
             "framework": "Pytorch",
             "path_weights": checkpoint_callback.best_model_path,
+            "output_model": best_model,
         },
         {
             "name_upload": "lastest-raw",
@@ -89,6 +118,7 @@ def export_handler(
             if d_item["name_upload"] == "onnx":
                 print("Exporting model to ONNX...")
                 model_classifier.to_onnx(d_item["path_weights"], input_sample)
+                check_onnx(model_classifier, d_item["path_weights"], input_sample)
 
             if d_item["name_upload"] == "torchscript":
                 print("Exporting model to TorchScript...")

@@ -24,10 +24,8 @@ class CustomAugmentation:
     def _required_tail(self):
         if self.viz_mode:
             return []
-        return [
-            al.Normalize(mean=self.mean, std=self.std, always_apply=True, max_pixel_value=255.0),
-            ToTensorV2(always_apply=True),
-        ]
+        # uint8 on purpose: ImageDataModule.on_after_batch_transfer normalizes the whole batch on the GPU, and the workers hand over a quarter of the bytes
+        return [ToTensorV2(always_apply=True)]
 
     def get_list_train(self):
         common = [
